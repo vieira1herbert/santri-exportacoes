@@ -5,14 +5,14 @@
   width: 100%;
   margin: 0;
   padding: 0;
-  transition: grid-template-columns 250ms cubic-bezier(.22,.68,.27,1), opacity .55s ease, transform .55s ease;
+  transition: grid-template-columns 280ms cubic-bezier(.22,.72,.22,1), opacity .55s ease, transform .55s ease;
 }
 .app-sidebar {
   position: sticky;
   top: 0;
   align-self: start;
   height: 100vh;
-  overflow: auto;
+  overflow: hidden auto;
   display: flex;
   flex-direction: column;
   gap: 25px;
@@ -27,6 +27,8 @@
 .app-navigation { gap: 16px; }
 .app-nav-label { color: #bdd0dd; font-size: 11px; font-weight: 600; padding: 0 9px 3px; }
 .app-sidebar .btn {
+  position: relative;
+  min-width: 0;
   justify-content: flex-start;
   text-align: start;
   padding: 7px 9px;
@@ -35,6 +37,7 @@
   color: #d5e2eb;
   background: transparent;
 }
+.app-sidebar .btn svg { flex: 0 0 16px; }
 #santri-company-manager .app-sidebar .btn:hover:not(:disabled) { background: #2c4353; border-color: transparent; }
 #santri-company-manager .app-sidebar .top-nav-active {
   border-color: #476071;
@@ -43,33 +46,32 @@
 }
 .app-sidebar .notification-count { margin-left: auto; }
 .app-sidebar-footer { display: grid; place-items: center; margin-top: auto; border-top: 1px solid #48606f; padding: 13px 0 0; }
-.app-sidebar-footer .agent { color: #e0ece6; font-size: 11px; background: #283e3c; border-color: #496058; }
+.app-sidebar-footer .agent { max-width: 100%; white-space: nowrap; overflow: hidden; color: #e0ece6; font-size: 11px; background: #283e3c; border-color: #496058; }
+.app-sidebar-footer .agent::before { flex: 0 0 auto; }
 .app-sidebar-footer .agent.warning { color: #ffe3cb; background: #413831; border-color: #695240; }
 .app-sidebar .sidebar-toggle { margin-top: -12px; color: #c4d8e5; }
 .sidebar-collapsed #santri-company-manager { grid-template-columns: 66px minmax(0, 1fr); }
-.sidebar-collapsed .app-sidebar { padding-inline: 10px; }
-.sidebar-collapsed .app-sidebar .brand { justify-content: center; padding: 0; }
-.app-sidebar :is(.brand-copy,.app-nav-text,.app-nav-label) {
+.app-sidebar :is(.brand-copy,.app-nav-text,.app-nav-label,#agent-status) {
+  min-width: 0;
   white-space: nowrap;
-  max-width: 145px;
   overflow: hidden;
-  transition: opacity 140ms ease, max-width 230ms ease, visibility 230ms;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 120ms ease 175ms, visibility 0s linear 175ms;
 }
-.sidebar-collapsed .app-sidebar :is(.brand-copy,.app-nav-text,.app-nav-label) {
+.sidebar-collapsed .app-sidebar :is(.brand-copy,.app-nav-text,.app-nav-label,#agent-status) {
   visibility: hidden;
   opacity: 0;
-  max-width: 0;
-  padding-inline: 0;
+  transition: none;
 }
-.app-sidebar .app-nav-label { max-height: 24px; transition: opacity 140ms ease, max-height 230ms ease, padding 230ms ease, visibility 230ms; }
-.sidebar-collapsed .app-sidebar .app-nav-label { max-height: 0; padding-block: 0; }
-.sidebar-collapsed .app-sidebar :is(.brand,.btn) { gap: 0; }
-.sidebar-toggle svg { transition: transform 240ms ease; }
-.sidebar-collapsed .app-sidebar .btn { position: relative; justify-content: center; min-width: 39px; }
+.sidebar-collapsed .app-sidebar :is(.brand-copy,.app-nav-text,#agent-status) {
+  max-width: 0;
+}
+.sidebar-collapsed .app-sidebar-footer .agent { gap: 0; }
+.sidebar-toggle svg { transition: transform 280ms cubic-bezier(.22,.72,.22,1); }
 .sidebar-collapsed .sidebar-toggle svg { transform: scaleX(-1); }
 .sidebar-collapsed .app-sidebar .notification-count { position: absolute; top: 1px; right: 0; }
 .sidebar-collapsed .app-sidebar-footer .agent { width: 24px; height: 24px; padding: 0; justify-content: center; gap: 0; }
-.sidebar-collapsed #agent-status { width: 0; height: 0; overflow: hidden; }
 .app-main { min-width: 0; }
 .app-header {
   display: flex;
@@ -330,4 +332,17 @@ body[data-company="horus"] { --workspace-company: var(--horus); --workspace-wash
   .workspace-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workspace-summary > .workspace-company { grid-column: 1 / -1; border-bottom: 1px solid var(--border); }
   .workspace-summary > button:nth-child(2) { border-left: none; }
+}
+.notification-count {
+  min-width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #fff;
+  background: #d84b24;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
 }

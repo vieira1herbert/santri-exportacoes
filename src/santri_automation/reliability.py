@@ -373,11 +373,12 @@ class ReliabilityCenter:
         )
 
     def pending_checkpoint(self) -> dict[str, Any] | None:
-        checkpoints = self._load_checkpoints()
-        return next(
-            (item for item in checkpoints if item.get("status") == "failed"),
-            None,
-        )
+        return next(iter(self.pending_checkpoints()), None)
+
+    def pending_checkpoints(self) -> list[dict[str, Any]]:
+        return [
+            item for item in self._load_checkpoints() if item.get("status") == "failed"
+        ]
 
     def latest_reports(self, limit: int = 20) -> list[dict[str, Any]]:
         reports: list[dict[str, Any]] = []
@@ -432,7 +433,7 @@ class ReliabilityCenter:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, SecurityViolation):
             return False
-        if not isinstance(value, dict):
+        if not isinstance(value, dict) or value.get("status") != "failed":
             return False
         value["status"] = "dismissed"
         value["updated_at"] = timestamp()

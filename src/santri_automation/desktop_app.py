@@ -29,6 +29,7 @@ from .resource_paths import resource_path
 from .scheduler import WorkflowScheduler, normalize_schedule
 from .security import WindowsSecurityService
 from .services.execution_planning import ExecutionRequestPlanner
+from .services.local_cleanup import clean_local_files
 from .services.operational_monitoring import OperationalMonitoring
 from .services.release_manager import ReleaseManager
 from .services.schedule_center import ScheduleCenter
@@ -151,7 +152,6 @@ class DashboardApi:
         )
         scheduling = self.schedule_center.snapshot(state, reports)
         queue = self.execution_queue.snapshot()
-        notifications = self.reliability.notifications.list()
         state["application"] = {
             "version": __version__,
             "workflow_sequence": self.execution_planner.WORKFLOW_SEQUENCE,
@@ -167,11 +167,8 @@ class DashboardApi:
                 "lifecycle": self._lifecycle_summary(state),
             },
             "maintenance": retention,
-            "notifications": notifications,
-            "unread_notifications": sum(
-                not bool(item.get("read")) for item in notifications
-            ),
-            "pending_checkpoint": self.reliability.pending_checkpoint(),
+            **self._notification_state(),
+            **self._checkpoint_state(),
             "reports": reports[:20],
             "backups": self.catalog.list_backups(),
         }
@@ -353,6 +350,23 @@ class DashboardApi:
         )
         return {"ok": True, "path": str(path)}
 
+    def clean_local_storage(
+        self, confirmation: str = "", categories: list[str] | None = None
+    ) -> dict[str, Any]:
+        if not self._execution_lock.acquire(blocking=False):
+            return {"ok": False, "error": "Aguarde a execução atual terminar."}
+        try:
+            return clean_local_files(
+                self.catalog.user_path.parent, confirmation, categories
+            )
+        except OSError as error:
+            return {
+                "ok": False,
+                "error": f"Não foi possível consultar os arquivos: {error}",
+            }
+        finally:
+            self._execution_lock.release()
+
     def create_catalog_backup(self) -> dict[str, Any]:
         backup = self.catalog.create_manual_backup()
         self.reliability.notifications.add(
@@ -382,10 +396,22 @@ class DashboardApi:
         return {"ok": True, "backup": backup}
 
     def mark_notifications_read(self) -> dict[str, Any]:
-        return {"ok": True, "changed": self.reliability.notifications.mark_all_read()}
+        changed = self.reliability.notifications.mark_all_read()
+        return {"ok": True, "changed": changed, **self._notification_state()}
 
     def clear_notifications(self) -> dict[str, Any]:
-        return {"ok": True, "removed": self.reliability.notifications.clear()}
+        removed = self.reliability.notifications.clear()
+        return {"ok": True, "removed": removed, **self._notification_state()}
+
+    def _notification_state(self) -> dict[str, Any]:
+        items = self.reliability.notifications.list(limit=500)
+        return {
+            "notifications": items,
+            "unread_notifications": sum(not bool(item.get("read")) for item in items),
+        }
+
+    def get_local_backups(self) -> list[dict[str, Any]]:
+        return self.catalog.list_backups()
 
     def resume_execution(self, execution_id: str) -> dict[str, Any]:
         checkpoint = self.reliability.pending_checkpoint()
@@ -400,11 +426,44 @@ class DashboardApi:
         )
 
     def dismiss_checkpoint(self, execution_id: str) -> dict[str, Any]:
-        dismissed = self.reliability.dismiss_checkpoint(execution_id)
+        return self.dismiss_checkpoints([execution_id])
+
+    def _checkpoint_state(self) -> dict[str, Any]:
+        pending = self.reliability.pending_checkpoints()
         return {
-            "ok": dismissed,
-            "error": "Checkpoint não encontrado." if not dismissed else "",
+            "pending_checkpoint": next(iter(pending), None),
+            "pending_checkpoint_ids": [
+                item["id"] for item in pending if item.get("id")
+            ],
         }
+
+    def dismiss_checkpoints(self, execution_ids: list[str]) -> dict[str, Any]:
+        if (
+            not isinstance(execution_ids, list)
+            or not execution_ids
+            or not all(isinstance(item, str) and item for item in execution_ids)
+        ):
+            return {"ok": False, "error": "Nenhuma retomada válida foi selecionada."}
+        if not self._execution_lock.acquire(blocking=False):
+            return {"ok": False, "error": "Aguarde a execução atual terminar."}
+        try:
+            removed = failed = 0
+            for execution_id in dict.fromkeys(execution_ids):
+                try:
+                    if self.reliability.dismiss_checkpoint(execution_id):
+                        removed += 1
+                    else:
+                        failed += 1
+                except (OSError, ValueError):
+                    failed += 1
+            return {
+                "ok": True,
+                "removed": removed,
+                "failed": failed,
+                **self._checkpoint_state(),
+            }
+        finally:
+            self._execution_lock.release()
 
     def export_history_csv(self) -> dict[str, Any]:
         state = self.catalog.load()
@@ -1284,12 +1343,15 @@ def main() -> None:
         api.run_diagnostics,
         api.copy_operational_summary,
         api.create_support_package,
+        api.clean_local_storage,
+        api.get_local_backups,
         api.create_catalog_backup,
         api.restore_catalog_backup,
         api.mark_notifications_read,
         api.clear_notifications,
         api.resume_execution,
         api.dismiss_checkpoint,
+        api.dismiss_checkpoints,
         api.export_history_csv,
         api.save_workflow,
         api.save_settings,

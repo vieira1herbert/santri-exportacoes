@@ -2,6 +2,8 @@
 
 ## 3.0.0 — 2026-11-25
 
+- Redesenha Sobre, Histórico, Notificações e Configurações para acomodar ações e conteúdo em larguras diferentes. O Histórico ganha busca instantânea e paginação; Configurações passa a ter navegação por rolagem e atalhos.
+- Adiciona limpeza local por categoria, com consulta de espaço, seleção e confirmação. Preserva o histórico, a auditoria, a retomada e os backups manuais e mantém o backup automático mais recente.
 - Redesenha o aplicativo com menu lateral recolhível e seletor de empresas nas cores da SOL e da HORUS. A aparência é ajustada em Configurações.
 - A tela inicial usa os resultados registrados pelo agente para destacar a próxima execução e pendências. A revisão de lotes exibe a ordem real e os destinos antes da confirmação.
 - A abertura exibe a marca SH ao fundo, as etapas de validação e a barra de progresso. A barra chega a 100% somente quando o painel abre sem pendências. Se o agente não responder a tempo, o painel abre em modo de consulta.

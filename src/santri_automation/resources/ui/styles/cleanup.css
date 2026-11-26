@@ -1,0 +1,79 @@
+.cleanup-card {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  min-width: 0;
+  background: var(--card-solid);
+  border-top: 3px solid var(--primary);
+}
+.cleanup-intro, .cleanup-toolbar, .cleanup-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 14px clamp(12px, 2.6cqi, 22px);
+}
+.cleanup-intro > div { flex: 1 1 250px; min-width: 0; }
+.cleanup-intro h4 { margin: 0; font-size: 17px; }
+.cleanup-intro p { margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px; }
+.cleanup-toolbar {
+  padding-block: 6px;
+  border-block: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.cleanup-toolbar > strong { font-size: 12px; color: var(--muted-foreground); }
+.cleanup-list { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; margin: 0; padding: 0; border: 0; }
+.cleanup-option {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 18px 34px minmax(0, 1fr) minmax(0, max-content);
+  grid-template-areas: "check icon copy size";
+  gap: 10px;
+  align-items: center;
+  padding: 12px clamp(12px, 2.6cqi, 22px);
+}
+.cleanup-option + .cleanup-option { border-top: 1px solid var(--border); }
+.cleanup-option:has(input:enabled) { cursor: pointer; }
+.cleanup-option:has(input:enabled):hover { background: var(--surface-hover); }
+.cleanup-option:has(input:checked) { background: var(--surface-info); box-shadow: inset 3px 0 var(--primary); }
+.cleanup-option input { grid-area: check; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+.cleanup-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--info-text);
+}
+.cleanup-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.cleanup-option-copy { grid-area: copy; min-width: 0; display: grid; gap: 2px; }
+.cleanup-option-copy small { color: var(--muted-foreground); font-size: 12px; }
+.cleanup-option-size {
+  grid-area: size;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.cleanup-footer { border-block: 1px solid var(--border); background: var(--surface-subtle); }
+.cleanup-total { min-width: 0; display: grid; gap: 1px; }
+.cleanup-total strong { font-size: 16px; }
+.cleanup-total span, .cleanup-protected, .cleanup-status { font-size: 12px; color: var(--muted-foreground); }
+.cleanup-protected, .cleanup-status { margin: 0; padding: 11px clamp(12px, 2.6cqi, 22px); }
+.cleanup-protected strong { color: var(--foreground); }
+.cleanup-status { color: var(--info-text); background: var(--surface-info); }
+.cleanup-status[data-tone="error"] { color: var(--danger-text); background: var(--surface-danger); }
+.cleanup-status[data-tone="success"] { color: var(--success-text); background: var(--green-soft); }
+@container settings-main (max-width: 540px) {
+  .cleanup-option {
+    grid-template-columns: 18px 31px minmax(0, 1fr);
+    grid-template-areas: "check icon copy" ". . size";
+    gap: 3px 9px;
+  }
+  .cleanup-icon { width: 31px; height: 31px; }
+  .cleanup-option-size { text-align: left; }
+}

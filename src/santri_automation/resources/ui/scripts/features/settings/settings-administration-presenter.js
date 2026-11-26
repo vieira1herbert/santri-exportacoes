@@ -30,12 +30,12 @@ export class SettingsAdministrationPresenter {
     </div>`;
   }
 
-  checkpoint(checkpoint, companyName, actionLabel) {
-    if (!checkpoint) return '';
+  checkpoint(checkpoint, companyName, actionLabel, count) {
+    if (!checkpoint) return '<section class="card reliability-card"><h3 tabindex="-1">Retomadas</h3><p class="text-small text-muted">Nenhuma execução disponível para retomada.</p></section>';
     return `<section class="card reliability-card checkpoint-card">
-      <div class="section-head"><div><h3>Execução disponível para retomada</h3><span class="text-small text-muted">As etapas concluídas não serão repetidas.</span></div><span class="history-status error">Interrompida</span></div>
+      <div class="section-head"><div><h3 tabindex="-1">Execução disponível para retomada</h3><span class="text-small text-muted">${count > 1 ? `${count} retomadas pendentes. Exibindo a mais recente.` : 'As etapas concluídas não serão repetidas.'}</span></div><span class="history-status error">Interrompida</span></div>
       <div class="checkpoint-summary"><strong>${this.escape(companyName)} · ${this.escape(actionLabel)}</strong><span>Etapa interrompida: ${this.escape(checkpoint.current_step || 'Preparação')}</span><span>${(checkpoint.completed_steps || []).length} etapa(s) concluída(s) · ID ${this.escape(checkpoint.id)}</span></div>
-      <div class="actions"><button class="btn btn-primary" id="resume-checkpoint" data-execution-id="${this.escape(checkpoint.id)}" type="button">Retomar do último checkpoint</button><button class="btn" id="dismiss-checkpoint" data-execution-id="${this.escape(checkpoint.id)}" type="button">Descartar retomada</button></div>
+      <div class="actions"><button class="btn btn-primary" id="resume-checkpoint" data-execution-id="${this.escape(checkpoint.id)}" type="button">Retomar do último checkpoint</button><button class="btn" id="dismiss-checkpoint" data-execution-id="${this.escape(checkpoint.id)}" type="button">Descartar retomada</button><button class="btn" id="dismiss-all-checkpoints" type="button" ${count > 1 ? '' : 'disabled'}>Descartar todas</button></div>
     </section>`;
   }
 

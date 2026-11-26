@@ -270,10 +270,13 @@ class ArchitectureTest(unittest.TestCase):
             "environment",
             "monitoring",
             "files",
+            "cleanup",
             "security",
             "versions",
         ):
             self.assertIn(f'data-settings-section="{section}"', settings)
+            self.assertIn(f'data-settings-module="{section}"', settings)
+        self.assertNotIn("panel.hidden =", settings)
         self.assertIn("monitoringPresenter.render", settings)
         self.assertIn("releasePresenter.render", settings)
 

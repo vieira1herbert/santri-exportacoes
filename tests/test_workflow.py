@@ -957,7 +957,7 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
 
     def test_about_page_links_to_the_official_repository(self) -> None:
         dashboard = ui_source()
-        self.assertIn("Ver projeto no GitHub", dashboard)
+        self.assertIn("Abrir no GitHub", dashboard)
         self.assertIn("api().open_repository()", dashboard)
         self.assertNotIn("Visão geral da arquitetura", dashboard)
         self.assertNotIn("Metodologia de automação", dashboard)
@@ -977,7 +977,8 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         dashboard = ui_source()
         self.assertIn(".history-status.blocked", dashboard)
         self.assertIn(".history-status.info", dashboard)
-        self.assertIn(".history-table td:first-child", dashboard)
+        self.assertIn(".history-record-actions", dashboard)
+        self.assertNotIn(".history-table { min-width:", dashboard)
 
     def test_history_records_workflow_creation_and_deletion(self) -> None:
         catalog_path = RESOURCES_ROOT / "config" / "export_catalog.json"
@@ -1217,6 +1218,9 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         self.assertIn('data-settings-section="general"', dashboard)
         self.assertIn('data-settings-section="monitoring"', dashboard)
         self.assertIn('data-settings-section="versions"', dashboard)
+        self.assertIn('data-settings-module="cleanup"', dashboard)
+        self.assertIn('href="#settings-module-security"', dashboard)
+        self.assertIn("function updateSettingsLocation()", dashboard)
         self.assertIn('id="settings-save-state"', dashboard)
         self.assertIn('class="settings-company-grid"', dashboard)
         self.assertIn("const markSettingsDirty", dashboard)
@@ -1233,8 +1237,8 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
 
     def test_settings_company_brands_keep_contrast_in_both_themes(self) -> None:
         dashboard = ui_source()
-        self.assertIn(".settings-hero::after", dashboard)
-        self.assertIn("color: #314354", dashboard)
+        self.assertIn(".about-identity::before", dashboard)
+        self.assertIn(".about-operation.sol img", dashboard)
         self.assertIn(
             ".settings-company-status.sol .settings-company-brand img", dashboard
         )
@@ -1284,7 +1288,8 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
     def test_about_page_shows_authorship_only_in_the_signoff(self) -> None:
         dashboard = ui_source()
         self.assertNotIn('class="about-author"', dashboard)
-        self.assertIn('<div class="about-signoff">', dashboard)
+        self.assertIn('<footer class="about-credit">', dashboard)
+        self.assertIn('id="about-release-notes"', dashboard)
         self.assertNotIn(
             "Projeto idealizado e desenvolvido por Herbert Vieira",
             dashboard,
@@ -1998,6 +2003,32 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             self.assertIsNotNone(center.pending_checkpoint())
             self.assertTrue(center.dismiss_checkpoint(session.execution_id))
             self.assertIsNone(center.pending_checkpoint())
+            self.assertFalse(center.dismiss_checkpoint(session.execution_id))
+
+    def test_bulk_dismiss_keeps_new_attempts_and_execution_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api = DashboardApi(
+                catalog=ExportCatalog(
+                    RESOURCES_ROOT / "config" / "export_catalog.json",
+                    root / "catalog.json",
+                )
+            )
+            sessions = [
+                api.reliability.start_session(
+                    "sol", ["cadastro_produtos"], "all", "manual"
+                )
+                for _ in range(3)
+            ]
+            reports = [session.fail("Interrompida") for session in sessions]
+            result = api.dismiss_checkpoints(
+                [session.execution_id for session in sessions[:2]]
+            )
+            self.assertEqual(2, result["removed"])
+            self.assertEqual(
+                [sessions[2].execution_id], result["pending_checkpoint_ids"]
+            )
+            self.assertTrue(all(report.is_file() for report in reports))
 
     def test_v12_catalog_backup_can_be_restored(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

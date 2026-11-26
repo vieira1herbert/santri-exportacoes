@@ -12,6 +12,7 @@ export class DashboardSession {
     this.historyCategory = 'all';
     this.historyStatus = 'all';
     this.historySearch = '';
+    this.historyPage = 1;
     this.latestDiagnostic = null;
     this.startupFinished = false;
     this.bridgeInitializing = false;

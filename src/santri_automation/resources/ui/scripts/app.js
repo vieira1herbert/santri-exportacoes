@@ -3,6 +3,7 @@ import { BridgeClient } from './core/bridge-client.js';
 import { DashboardSession } from './core/dashboard-session.js';
 import { DomRegistry } from './core/dom-registry.js';
 import { PageRouter } from './core/page-router.js';
+import { AboutPresenter } from './features/about/about-presenter.js';
 import { HistoryPresenter } from './features/history/history-presenter.js';
 import { MonitoringPresenter } from './features/monitoring/monitoring-presenter.js';
 import { NotificationPresenter } from './features/notifications/notification-presenter.js';
@@ -10,6 +11,7 @@ import { SchedulePresenter } from './features/scheduling/schedule-presenter.js';
 import { ExceptionDateEditor } from './features/scheduling/exception-date-editor.js';
 import { ReleasePresenter } from './features/releases/release-presenter.js';
 import { SettingsAdministrationPresenter } from './features/settings/settings-administration-presenter.js';
+import { LocalCleanupPanel } from './features/settings/local-cleanup-panel.js';
 import { PlatformPresenter } from './features/platform/platform-presenter.js';
 import { WorkflowRules } from './features/workflows/workflow-rules.js';
 import { HtmlEscaper } from './shared/html-escaper.js';
@@ -48,6 +50,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   const dom = new DomRegistry(document);
   const appearance = new AppearanceService(document.documentElement);
   const htmlEscaper = new HtmlEscaper();
+  const aboutPresenter = new AboutPresenter(htmlEscaper);
   const historyPresenter = new HistoryPresenter(htmlEscaper);
   const monitoringPresenter = new MonitoringPresenter(htmlEscaper);
   const notificationPresenter = new NotificationPresenter(htmlEscaper);
@@ -82,7 +85,11 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   let platformSimulation;
   let settingsSection = 'general';
   let notificationFilter = 'all';
+  let notificationLimit = 30;
+  let notificationBusy = false;
   let batchReviewing = false;
+  let renderedPage;
+  let settingsScrollFrame = 0;
 
   const tabsRoot = dom.byId('company-tabs');
   const viewRoot = dom.byId('company-view');
@@ -191,7 +198,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       if (!state?.companies?.sol || !state.companies.horus) throw new Error('O agente retornou um catálogo incompleto.');
       session.data = state;
     }
-    applyAppearance(session.data.settings);
+    if (!(session.activePage === 'settings' && session.settingsDirty)) applyAppearance(session.data.settings);
     if (!session.initialized) {
       session.activeCompany = session.data.settings?.startup_company || 'sol';
       session.initialized = true;
@@ -209,6 +216,10 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     .register('about', renderAbout);
 
   function render() {
+    if (renderedPage !== session.activePage) {
+      renderedPage = session.activePage;
+      globalThis.scrollTo(0, 0);
+    }
     document.body.dataset.company = session.activeCompany;
     const navigation = { dashboard: 'home', history: 'history', reliability: 'reliability', schedule: 'schedule', platform: 'platform', settings: 'settings', about: 'about' };
     for (const [page, id] of Object.entries(navigation)) {
@@ -438,9 +449,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
         settingsSection = !companyReady ? 'environment' : 'security';
         session.activePage = 'settings';
         render();
-        const panel = document.querySelector(`[data-settings-panel="${settingsSection}"]`);
-        panel?.scrollIntoView({block: 'start'});
-        (panel?.querySelector('button') || document.querySelector(`[data-settings-section="${settingsSection}"]`))?.focus({preventScroll: true});
+        jumpToSettingsSection(settingsSection, true);
       } else if (failure) {
         inspectExecution(failure);
       } else {
@@ -535,76 +544,61 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   }
 
   function renderHistory() {
-    const entries = (session.data.history || []).filter(entry => {
-      const companyMatches = session.historyCompany === 'all' || entry.company === session.historyCompany;
-      const categoryMatches = session.historyCategory === 'all' || entry.category === session.historyCategory;
-      const statusMatches = session.historyStatus === 'all' || entry.status === session.historyStatus;
-      const haystack = `${entry.workflow_name || ''} ${entry.message || ''} ${entry.action || ''}`.toLowerCase();
-      return companyMatches && categoryMatches && statusMatches && haystack.includes(session.historySearch.toLowerCase());
+    viewRoot.innerHTML = historyPresenter.render(session);
+    const results = dom.byId('history-results');
+    const summary = dom.byId('history-summary');
+    const reset = dom.byId('history-reset');
+    const fields = {
+      'history-company': 'historyCompany',
+      'history-category': 'historyCategory',
+      'history-status-filter': 'historyStatus',
+      'history-search': 'historySearch'
+    };
+    const renderResults = () => {
+      const model = historyPresenter.page(session.data.history || [], session);
+      session.historyPage = model.page;
+      results.innerHTML = historyPresenter.results(model);
+      summary.textContent = `${model.total.toLocaleString('pt-BR')} registro(s) · ${model.successes} sucesso(s) · ${model.issues} erro(s) ou bloqueio(s)`;
+      reset.disabled = !session.historySearch && Object.entries(fields)
+        .filter(([id]) => id !== 'history-search').every(([, key]) => session[key] === 'all');
+    };
+    for (const [id, key] of Object.entries(fields)) {
+      dom.byId(id).addEventListener(id === 'history-search' ? 'input' : 'change', event => {
+        session[key] = event.target.value;
+        session.historyPage = 1;
+        renderResults();
+      });
+    }
+    reset.addEventListener('click', () => {
+      for (const [id, key] of Object.entries(fields)) {
+        session[key] = id === 'history-search' ? '' : 'all';
+        dom.byId(id).value = session[key];
+      }
+      session.historyPage = 1;
+      customSelects.refresh(viewRoot);
+      renderResults();
+      dom.byId('history-search').focus();
     });
-    viewRoot.innerHTML = `
-      <section class="settings-view">
-        <div class="settings-heading">
-          <div>
-            <h2>Histórico geral</h2>
-            <span class="text-small text-muted">Registro persistente das configurações, exclusões e execuções manuais ou agendadas.</span>
-          </div>
-          <div class="actions">
-            <button class="btn" id="export-history" type="button">Exportar CSV</button>
-          </div>
-        </div>
-        <section class="card settings-card">
-          <div class="history-filters">
-            <label class="form-label">Empresa
-              <select id="history-company" class="form-select">
-                <option value="all">Todas</option>
-                <option value="sol" ${session.historyCompany === 'sol' ? 'selected' : ''}>SOL</option>
-                <option value="horus" ${session.historyCompany === 'horus' ? 'selected' : ''}>HORUS</option>
-                <option value="system" ${session.historyCompany === 'system' ? 'selected' : ''}>Aplicativo</option>
-              </select>
-            </label>
-            <label class="form-label">Tipo
-              <select id="history-category" class="form-select">
-                <option value="all">Todos</option>
-                <option value="execution" ${session.historyCategory === 'execution' ? 'selected' : ''}>Execuções</option>
-                <option value="configuration" ${session.historyCategory === 'configuration' ? 'selected' : ''}>Configurações</option>
-              </select>
-            </label>
-            <label class="form-label">Resultado
-              <select id="history-status-filter" class="form-select">
-                <option value="all">Todos</option>
-                <option value="success" ${session.historyStatus === 'success' ? 'selected' : ''}>Sucesso</option>
-                <option value="error" ${session.historyStatus === 'error' ? 'selected' : ''}>Erro</option>
-                <option value="started" ${session.historyStatus === 'started' ? 'selected' : ''}>Iniciado</option>
-                <option value="blocked" ${session.historyStatus === 'blocked' ? 'selected' : ''}>Bloqueado</option>
-              </select>
-            </label>
-            <label class="form-label">Pesquisar
-              <input id="history-search" class="form-control" value="${escapeHtml(session.historySearch)}" placeholder="Exportação ou mensagem">
-            </label>
-          </div>
-          <div class="table-responsive">
-            <table class="table history-table">
-              <thead><tr><th>Data e hora</th><th>Empresa</th><th>Origem</th><th>Ação</th><th>Exportação</th><th>Resultado</th><th>Descrição</th></tr></thead>
-              <tbody>${entries.length ? entries.map(entry => historyPresenter.row(entry)).join('') : '<tr><td colspan="7" class="empty">Nenhuma atividade encontrada para os filtros selecionados.</td></tr>'}</tbody>
-            </table>
-          </div>
-          <div class="footer-note"><span>${entries.length} registro(s) exibido(s) de ${(session.data.history || []).length} armazenado(s).</span><span>Senhas não são registradas.</span></div>
-        </section>
-      </section>
-    `;
-    document.getElementById('export-history').addEventListener('click', exportHistory);
-    document.getElementById('history-company').addEventListener('change', event => { session.historyCompany = event.target.value; renderHistory(); });
-    document.getElementById('history-category').addEventListener('change', event => { session.historyCategory = event.target.value; renderHistory(); });
-    document.getElementById('history-status-filter').addEventListener('change', event => { session.historyStatus = event.target.value; renderHistory(); });
-    document.getElementById('history-search').addEventListener('change', event => { session.historySearch = event.target.value; renderHistory(); });
-    viewRoot.querySelectorAll('.inspect-history-result').forEach(button => button.addEventListener('click', () => {
-      const entry = entries.find(item => item.id === button.dataset.executionEvent);
+    results.addEventListener('click', event => {
+      const page = event.target.closest('[data-history-page]');
+      if (page) {
+        session.historyPage = Number(page.dataset.historyPage);
+        renderResults();
+        results.querySelector('.activity-feed-head h3')?.focus({preventScroll: true});
+        return;
+      }
+      const button = event.target.closest('.inspect-history-result');
+      if (!button) return;
+      const entry = (session.data.history || []).find(item => item.id === button.dataset.executionEvent);
       if (entry) inspectExecution(entry);
-    }));
+    });
+    dom.byId('export-history').addEventListener('click', exportHistory);
+    renderResults();
   }
 
-  async function exportHistory() {
+  async function exportHistory(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
       if (!api()?.export_history_csv) throw new Error('A ponte com o agente Windows não está disponível.');
       const result = await api().export_history_csv();
@@ -613,6 +607,8 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       showToast('Histórico exportado', `Arquivo salvo em ${result.path}`, false);
     } catch (error) {
       showToast('Não foi possível exportar', String(error.message || error), true);
+    } finally {
+      button.disabled = false;
     }
   }
 
@@ -628,10 +624,13 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     document.getElementById('run-diagnostic')?.addEventListener('click', runDetailedDiagnostic);
     document.getElementById('copy-operational-summary')?.addEventListener('click', copyOperationalSummary);
     document.getElementById('create-support-package')?.addEventListener('click', createSupportPackage);
-    document.getElementById('create-catalog-backup')?.addEventListener('click', createCatalogBackup);
-    document.getElementById('resume-checkpoint')?.addEventListener('click', event => resumeCheckpoint(event.currentTarget.dataset.executionId));
-    document.getElementById('dismiss-checkpoint')?.addEventListener('click', event => dismissCheckpoint(event.currentTarget.dataset.executionId));
-    viewRoot.querySelectorAll('.restore-backup').forEach(button => button.addEventListener('click', () => restoreCatalogBackup(button.dataset.name)));
+    bindBackupActions(document.getElementById('settings-backup-list'));
+    dom.byId('settings-checkpoints').addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button?.id === 'resume-checkpoint') resumeCheckpoint(button.dataset.executionId);
+      if (button?.id === 'dismiss-checkpoint') dismissCheckpoints([button.dataset.executionId]);
+      if (button?.id === 'dismiss-all-checkpoints') dismissCheckpoints(session.data.application.pending_checkpoint_ids);
+    });
     document.getElementById('check-release')?.addEventListener('click', checkRelease);
     document.getElementById('save-release-preferences')?.addEventListener('click', saveReleasePreferences);
     document.getElementById('prepare-release')?.addEventListener('click', prepareRelease);
@@ -639,207 +638,224 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     document.getElementById('activate-release')?.addEventListener('click', event => activateRelease(event.currentTarget.dataset.version));
   }
 
+  function bindBackupActions(panel) {
+    panel?.querySelector('#create-catalog-backup')?.addEventListener('click', createCatalogBackup);
+    panel?.querySelectorAll('.restore-backup').forEach(button => button.addEventListener('click', () => restoreCatalogBackup(button.dataset.name)));
+  }
+
+  async function refreshSettingsBackups() {
+    const backups = await api().get_local_backups();
+    if (!Array.isArray(backups)) throw new Error('Não foi possível consultar os backups locais.');
+    session.data.application.backups = backups;
+    const panel = document.getElementById('settings-backup-list');
+    if (!panel) return;
+    panel.innerHTML = settingsAdministrationPresenter.backups(backups, formatHistoryTime, formatFileSize);
+    bindBackupActions(panel);
+  }
+
+  async function refreshMonitoringReports() {
+    const state = await bridge.getState();
+    if (!state?.application?.monitoring || !Array.isArray(state.application.reports)) {
+      throw new Error('Não foi possível atualizar o Monitoramento.');
+    }
+    const {monitoring, reports, scheduling} = state.application;
+    Object.assign(session.data.application, {monitoring, reports, scheduling});
+    const metrics = document.getElementById('settings-monitoring-metrics');
+    const reportList = document.getElementById('settings-monitoring-reports');
+    if (metrics) metrics.innerHTML = monitoringPresenter.render(monitoring);
+    if (reportList) reportList.innerHTML = settingsAdministrationPresenter.reports(
+      reports, session.data.companies, actionLabel, formatHistoryTime
+    );
+  }
+
   function renderSettings() {
-    const settings = session.data.settings || fallbackState.settings;
+    const draft = session.settingsDirty && document.getElementById('setting-startup-company') ? readSettingsForm() : null;
+    const settings = draft || session.data.settings || fallbackState.settings;
     const application = session.data.application || {};
-    const health = session.data.application?.health || {ready: false, companies: {}};
-    const security = session.data.application?.security || {ready: false, identity: {}};
+    const health = application.health || {ready: false, companies: {}};
+    const security = application.security || {ready: false, identity: {}};
     const companyHealth = Object.entries(health.companies || {});
     const readyCompanies = companyHealth.filter(([, item]) => item.ready).length;
     const configuredCompanies = Object.keys(session.data.companies || {}).length;
-    const startupCompany = settings.startup_company === 'horus' ? 'HORUS' : 'SOL';
-    session.settingsDirty = false;
+    session.settingsDirty = Boolean(draft);
     viewRoot.innerHTML = `
-      <section class="settings-view">
-        <header class="settings-heading settings-hero">
-          <div class="settings-hero-copy">
-            <h2>Configurações gerais</h2>
-            <p>Controle o ambiente local, a inicialização e as preferências corporativas do Santri Exportações.</p>
-          </div>
-          <div class="settings-hero-actions">
-            <button class="theme-switch ${settings.theme === 'dark' ? 'is-dark' : ''}" id="setting-theme-toggle" type="button" aria-pressed="${settings.theme === 'dark'}" title="Alternar entre tema claro e escuro">
-              <span class="theme-label-light ${settings.theme !== 'dark' ? 'theme-label-active' : ''}">Claro</span>
-              <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-knob"></span></span>
-              <span class="theme-label-dark ${settings.theme === 'dark' ? 'theme-label-active' : ''}">Escuro</span>
-            </button>
-          </div>
+      <section class="operations-view settings-view" aria-labelledby="settings-title">
+        <header class="operations-heading">
+          <div><h2 id="settings-title">Configurações</h2><p>Preferências, diagnóstico e manutenção do Santri Exportações.</p></div>
         </header>
-
-        <div class="settings-overview" aria-label="Resumo das configurações">
-          <article class="settings-overview-card ${health.ready ? 'is-success' : 'is-warning'}">
-            <span class="settings-overview-label">Ambiente local</span>
-            <strong>${health.ready ? 'Operacional' : 'Requer atenção'}</strong>
-            <small>${health.ready ? 'Componentes obrigatórios acessíveis' : 'Verifique o diagnóstico operacional'}</small>
-          </article>
-          <article class="settings-overview-card">
-            <span class="settings-overview-label">Empresas disponíveis</span>
-            <strong>${readyCompanies}/${configuredCompanies}</strong>
-            <small>SOL Atacadista e HORUS Distribuidora</small>
-          </article>
-          <article class="settings-overview-card">
-            <span class="settings-overview-label">Painel inicial</span>
-            <strong>${startupCompany}</strong>
-            <small>Empresa exibida ao abrir o aplicativo</small>
-          </article>
-          <article class="settings-overview-card">
-            <span class="settings-overview-label">Aparência</span>
-            <strong>${settings.theme === 'dark' ? 'Escura' : 'Clara'}</strong>
-            <small>Preferência salva para todo o aplicativo</small>
-          </article>
-          <article class="settings-overview-card ${security.ready ? 'is-success' : 'is-warning'}">
-            <span class="settings-overview-label">Proteção corporativa</span>
-            <strong>${security.ready ? 'Verificada' : 'Requer atenção'}</strong>
-            <small>Integridade, auditoria e execução autorizada</small>
-          </article>
-        </div>
-
         <div class="settings-layout">
-          <aside class="card settings-navigation" aria-label="Categorias de configuração">
-            <span class="settings-navigation-title">Categorias</span>
-            <button class="settings-navigation-item ${settingsSection === 'general' ? 'is-active' : ''}" type="button" data-settings-section="general"><span>01</span> Geral</button>
-            <button class="settings-navigation-item ${settingsSection === 'environment' ? 'is-active' : ''}" type="button" data-settings-section="environment"><span>02</span> Ambiente</button>
-            <button class="settings-navigation-item ${settingsSection === 'monitoring' ? 'is-active' : ''}" type="button" data-settings-section="monitoring"><span>03</span> Monitoramento</button>
-            <button class="settings-navigation-item ${settingsSection === 'files' ? 'is-active' : ''}" type="button" data-settings-section="files"><span>04</span> Arquivos e retenção</button>
-            <button class="settings-navigation-item ${settingsSection === 'security' ? 'is-active' : ''}" type="button" data-settings-section="security"><span>05</span> Segurança</button>
-            <button class="settings-navigation-item ${settingsSection === 'versions' ? 'is-active' : ''}" type="button" data-settings-section="versions"><span>06</span> Versões</button>
-            <div class="settings-navigation-note">
-              <strong>Escopo global</strong>
-              <small>Destino e prefixo permanecem nas configurações de cada exportação.</small>
-            </div>
-          </aside>
-
+          <nav class="card settings-navigation" aria-label="Ir para uma seção">
+            <span class="settings-navigation-title">Nesta página</span>
+            <a class="settings-navigation-item" href="#settings-module-general" data-settings-section="general"><span class="settings-nav-index" aria-hidden="true">01</span><span class="settings-nav-copy"><strong>Preferências</strong><small>Inicialização e avisos</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-environment" data-settings-section="environment"><span class="settings-nav-index" aria-hidden="true">02</span><span class="settings-nav-copy"><strong>Ambiente</strong><small>Atalhos e destinos</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-monitoring" data-settings-section="monitoring"><span class="settings-nav-index" aria-hidden="true">03</span><span class="settings-nav-copy"><strong>Monitoramento</strong><small>Relatórios e retomadas</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-files" data-settings-section="files"><span class="settings-nav-index" aria-hidden="true">04</span><span class="settings-nav-copy"><strong>Arquivos e retenção</strong><small>Prazos e recuperação</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-cleanup" data-settings-section="cleanup"><span class="settings-nav-index" aria-hidden="true">05</span><span class="settings-nav-copy"><strong>Limpeza local</strong><small>Backups, capturas e logs</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-security" data-settings-section="security"><span class="settings-nav-index" aria-hidden="true">06</span><span class="settings-nav-copy"><strong>Segurança</strong><small>Integridade e auditoria</small></span></a>
+            <a class="settings-navigation-item" href="#settings-module-versions" data-settings-section="versions"><span class="settings-nav-index" aria-hidden="true">07</span><span class="settings-nav-copy"><strong>Versões</strong><small>Atualizações e notas</small></span></a>
+          </nav>
           <div class="settings-content">
-            <section class="card settings-card" id="settings-environment" data-settings-panel="environment" ${settingsSection === 'environment' ? '' : 'hidden'}>
-              <div class="settings-section-head">
-                <span class="settings-section-number">01</span>
-                <div><h3>Diagnóstico operacional</h3><p>Atalhos, destinos implementados e acesso ao ambiente local.</p></div>
-                <span class="health-badge ${health.ready ? 'ok' : 'warn'}">${health.ready ? 'Pronto' : 'Atenção'}</span>
-              </div>
-              <div class="settings-company-grid">
-                ${companyHealth.map(([key, item]) => {
-                  const destinations = item.destinations || [];
-                  const availableDestinations = destinations.filter(destination => destination.available === true).length;
-                  const isSol = key === 'sol';
-                  return `<article class="settings-company-status ${isSol ? 'sol' : 'horus'}">
-                    <div class="settings-company-brand"><img src="./assets/logo-${isSol ? 'sol.webp' : 'horus.png'}" alt="${isSol ? 'SOL ATACADISTA' : 'HORUS DISTRIBUIDORA'}"><span class="history-status ${item.ready ? 'success' : 'error'}">${item.ready ? 'Disponível' : 'Verificar'}</span></div>
-                    <div class="settings-company-metrics"><span><small>Atalho Santri</small><strong>${item.shortcut === true ? 'Localizado' : item.shortcut === null ? 'Tempo excedido' : 'Não encontrado'}</strong></span><span><small>Destinos</small><strong>${availableDestinations}/${destinations.length}</strong></span></div>
-                    ${item.ready ? '' : `<ul class="settings-company-issues">
-                      ${item.shortcut !== true ? `<li>Atalho não confirmado${item.shortcut_path ? `: <code>${escapeHtml(item.shortcut_path)}</code>` : ''}.</li>` : ''}
-                      ${destinations.filter(destination => destination.available !== true).map(destination => `<li><strong>${escapeHtml(destination.name)}</strong>: ${destination.available === null ? 'acesso não confirmado' : 'destino não encontrado'}${destination.path ? `<br><code>${escapeHtml(destination.path)}</code>` : ''}</li>`).join('')}
-                    </ul>`}
-                  </article>`;
-                }).join('')}
-              </div>
-              <div class="settings-admin-actions">
-                <button class="btn" id="run-diagnostic" type="button">Verificar ambiente</button>
-                <button class="btn" id="copy-operational-summary" type="button">Copiar resumo técnico</button>
-                <button class="btn" id="create-support-package" type="button">Gerar pacote de suporte</button>
-              </div>
-              <div class="diagnostic-list">
-                ${settingsAdministrationPresenter.diagnostic(session.latestDiagnostic)}
-              </div>
+            <section class="settings-module" id="settings-module-general" data-settings-module="general" aria-labelledby="settings-title-general">
+              <header class="settings-module-heading preferences-heading">
+                <div><h3 id="settings-title-general" tabindex="-1">Preferências</h3><p>Aparência, inicialização e notificações do aplicativo.</p></div>
+                <button class="theme-switch ${settings.theme === 'dark' ? 'is-dark' : ''}" id="setting-theme-toggle" type="button" aria-label="Tema escuro" aria-pressed="${settings.theme === 'dark'}">
+                  <span class="theme-label-light ${settings.theme !== 'dark' ? 'theme-label-active' : ''}">Claro</span>
+                  <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-knob"></span></span>
+                  <span class="theme-label-dark ${settings.theme === 'dark' ? 'theme-label-active' : ''}">Escuro</span>
+                </button>
+              </header>
+              <section class="card settings-card" id="settings-startup">
+                <div class="settings-section-head section-copy-head"><div><h3>Inicialização e execução</h3><p>Comportamento do painel e limites das etapas automatizadas.</p></div></div>
+                <div class="settings-grid">
+                  <label class="form-label">Empresa exibida ao abrir
+                    <select id="setting-startup-company" class="form-select">
+                      <option value="sol" ${settings.startup_company === 'sol' ? 'selected' : ''}>SOL ATACADISTA</option>
+                      <option value="horus" ${settings.startup_company === 'horus' ? 'selected' : ''}>HORUS DISTRIBUIDORA</option>
+                    </select>
+                  </label>
+                  <label class="form-label">Tempo limite por etapa (minutos)
+                    <input id="setting-timeout" class="form-control" type="number" min="1" max="60" value="${escapeHtml(settings.timeout_minutes)}">
+                  </label>
+                </div>
+                <div class="setting-toggle">
+                  <span><strong>Iniciar com o Windows</strong><small class="text-muted">Mantém o agente disponível para executar os horários configurados.</small></span>
+                  <label class="settings-toggle-control"><input id="setting-start-with-windows" aria-label="Iniciar com o Windows" type="checkbox" ${settings.start_with_windows !== false ? 'checked' : ''}><span aria-hidden="true"></span></label>
+                </div>
+                <div class="settings-information">A automação visual requer o computador ligado e a sessão do Windows aberta e desbloqueada.</div>
+              </section>
+              <section class="card settings-card" id="settings-notifications">
+                <div class="settings-section-head section-copy-head"><div><h3>Registros e notificações</h3><p>Visibilidade operacional durante e depois das execuções.</p></div></div>
+                <div class="setting-toggle">
+                  <span><strong>Exibir log detalhado durante a execução</strong><small class="text-muted">O histórico corporativo permanece ativo; esta opção controla somente o painel de progresso.</small></span>
+                  <label class="settings-toggle-control"><input id="setting-log" aria-label="Exibir log detalhado durante a execução" type="checkbox" ${settings.keep_activity_log ? 'checked' : ''}><span aria-hidden="true"></span></label>
+                </div>
+                <div class="setting-toggle">
+                  <span><strong>Exibir confirmação ao concluir</strong><small class="text-muted">Mostra uma notificação quando todos os arquivos forem finalizados.</small></span>
+                  <label class="settings-toggle-control"><input id="setting-notification" aria-label="Enviar notificação ao concluir" type="checkbox" ${settings.show_success_notification ? 'checked' : ''}><span aria-hidden="true"></span></label>
+                </div>
+              </section>
             </section>
 
-            <section class="card settings-card" id="settings-startup" data-settings-panel="general" ${settingsSection === 'general' ? '' : 'hidden'}>
-              <div class="settings-section-head"><span class="settings-section-number">02</span><div><h3>Inicialização e execução</h3><p>Comportamento do painel e limites das etapas automatizadas.</p></div></div>
-              <div class="settings-grid">
-                <label class="form-label">Empresa exibida ao abrir
-                  <select id="setting-startup-company" class="form-select">
-                    <option value="sol" ${settings.startup_company === 'sol' ? 'selected' : ''}>SOL ATACADISTA</option>
-                    <option value="horus" ${settings.startup_company === 'horus' ? 'selected' : ''}>HORUS DISTRIBUIDORA</option>
-                  </select>
-                </label>
-                <label class="form-label">Tempo limite por etapa (minutos)
-                  <input id="setting-timeout" class="form-control" type="number" min="1" max="60" value="${escapeHtml(settings.timeout_minutes)}">
-                </label>
+            <section class="settings-module" id="settings-module-environment" data-settings-module="environment" aria-labelledby="settings-title-environment">
+              <header class="settings-module-heading"><h3 id="settings-title-environment" tabindex="-1">Ambiente</h3><p>Disponibilidade dos componentes e das empresas.</p></header>
+              <div class="settings-overview">
+                <div><span>Ambiente local</span><strong>${health.ready ? 'Operacional' : 'Requer atenção'}</strong></div>
+                <div><span>Empresas prontas</span><strong>${readyCompanies} de ${configuredCompanies}</strong></div>
               </div>
-              <div class="setting-toggle">
-                <span><strong>Iniciar com o Windows</strong><small class="text-muted">Mantém o agente disponível para executar os horários configurados.</small></span>
-                <label class="settings-toggle-control"><input id="setting-start-with-windows" type="checkbox" ${settings.start_with_windows !== false ? 'checked' : ''}><span aria-hidden="true"></span></label>
-              </div>
-              <div class="settings-information">A automação visual requer o computador ligado e a sessão do Windows aberta e desbloqueada.</div>
+              <section class="card settings-card" id="settings-environment">
+                <div class="settings-section-head section-copy-head">
+                  <div><h3>Diagnóstico operacional</h3><p>Atalhos, destinos implementados e acesso ao ambiente local.</p></div>
+                  <span class="health-badge ${health.ready ? 'ok' : 'warn'}">${health.ready ? 'Pronto' : 'Atenção'}</span>
+                </div>
+                <div class="settings-company-grid">
+                  ${companyHealth.map(([key, item]) => {
+                    const destinations = item.destinations || [];
+                    const availableDestinations = destinations.filter(destination => destination.available === true).length;
+                    const isSol = key === 'sol';
+                    return `<article class="settings-company-status ${isSol ? 'sol' : 'horus'}">
+                      <div class="settings-company-brand"><img src="./assets/logo-${isSol ? 'sol.webp' : 'horus.png'}" alt="${isSol ? 'SOL ATACADISTA' : 'HORUS DISTRIBUIDORA'}"><span class="history-status ${item.ready ? 'success' : 'error'}">${item.ready ? 'Disponível' : 'Verificar'}</span></div>
+                      <div class="settings-company-metrics"><span><small>Atalho Santri</small><strong>${item.shortcut === true ? 'Localizado' : item.shortcut === null ? 'Tempo excedido' : 'Não encontrado'}</strong></span><span><small>Destinos</small><strong>${availableDestinations}/${destinations.length}</strong></span></div>
+                      ${item.ready ? '' : `<ul class="settings-company-issues">
+                        ${item.shortcut !== true ? `<li>Atalho não confirmado${item.shortcut_path ? `: <code>${escapeHtml(item.shortcut_path)}</code>` : ''}.</li>` : ''}
+                        ${destinations.filter(destination => destination.available !== true).map(destination => `<li><strong>${escapeHtml(destination.name)}</strong>: ${destination.available === null ? 'acesso não confirmado' : 'destino não encontrado'}${destination.path ? `<br><code>${escapeHtml(destination.path)}</code>` : ''}</li>`).join('')}
+                      </ul>`}
+                    </article>`;
+                  }).join('')}
+                </div>
+                <div class="settings-admin-actions">
+                  <button class="btn" id="run-diagnostic" type="button">Verificar ambiente</button>
+                  <button class="btn" id="copy-operational-summary" type="button">Copiar resumo técnico</button>
+                  <button class="btn" id="create-support-package" type="button">Gerar pacote de suporte</button>
+                </div>
+                <div class="diagnostic-list">
+                  ${settingsAdministrationPresenter.diagnostic(session.latestDiagnostic)}
+                </div>
+              </section>
             </section>
 
-            <section class="card settings-card" id="settings-files" data-settings-panel="files" ${settingsSection === 'files' ? '' : 'hidden'}>
-              <div class="settings-section-head"><span class="settings-section-number">03</span><div><h3>Arquivos temporários</h3><p>Preparação dos arquivos antes do redirecionamento definitivo.</p></div></div>
-              <div class="settings-grid">
-                <label class="form-label">Pasta local de exportação
-                  <input id="setting-downloads" class="form-control" value="${escapeHtml(settings.downloads_folder)}">
-                </label>
-                <label class="form-label">Quando o arquivo já existir
-                  <select id="setting-file-policy" class="form-select">
-                    <option value="block" ${settings.existing_file_policy === 'block' ? 'selected' : ''}>Bloquear e solicitar conferência</option>
-                    <option value="replace" ${settings.existing_file_policy === 'replace' ? 'selected' : ''}>Apagar o arquivo anterior e salvar</option>
-                  </select>
-                </label>
-              </div>
+            <section class="settings-module" id="settings-module-monitoring" data-settings-module="monitoring" aria-labelledby="settings-title-monitoring">
+              <header class="settings-module-heading"><h3 id="settings-title-monitoring" tabindex="-1">Monitoramento</h3><p>Execuções recentes, relatórios técnicos e retomadas.</p></header>
+              <section class="settings-admin-panel" id="settings-monitoring">
+                <div class="settings-admin-panel" id="settings-monitoring-metrics">${monitoringPresenter.render(application.monitoring || {})}</div>
+                <div id="settings-checkpoints">${renderCheckpointCard(application)}</div>
+                <div id="settings-monitoring-reports">${settingsAdministrationPresenter.reports(application.reports || [], session.data.companies, actionLabel, formatHistoryTime)}</div>
+              </section>
             </section>
 
-            <section class="card settings-card" id="settings-notifications" data-settings-panel="general" ${settingsSection === 'general' ? '' : 'hidden'}>
-              <div class="settings-section-head"><span class="settings-section-number">04</span><div><h3>Registros e notificações</h3><p>Visibilidade operacional durante e depois das execuções.</p></div></div>
-              <div class="setting-toggle">
-                <span><strong>Exibir log detalhado durante a execução</strong><small class="text-muted">O histórico corporativo permanece ativo; esta opção controla somente o painel de progresso.</small></span>
-                <label class="settings-toggle-control"><input id="setting-log" type="checkbox" ${settings.keep_activity_log ? 'checked' : ''}><span aria-hidden="true"></span></label>
-              </div>
-              <div class="setting-toggle">
-                <span><strong>Exibir confirmação ao concluir</strong><small class="text-muted">Mostra uma notificação quando todos os arquivos forem finalizados.</small></span>
-                <label class="settings-toggle-control"><input id="setting-notification" type="checkbox" ${settings.show_success_notification ? 'checked' : ''}><span aria-hidden="true"></span></label>
-              </div>
+            <section class="settings-module" id="settings-module-files" data-settings-module="files" aria-labelledby="settings-title-files">
+              <header class="settings-module-heading"><h3 id="settings-title-files" tabindex="-1">Arquivos e retenção</h3><p>Destino temporário, prazos e recuperação do catálogo.</p></header>
+              <section class="card settings-card" id="settings-files">
+                <div class="settings-section-head section-copy-head"><div><h3>Arquivos temporários</h3><p>Preparação dos arquivos antes do redirecionamento definitivo.</p></div></div>
+                <div class="settings-grid">
+                  <label class="form-label">Pasta local de exportação
+                    <input id="setting-downloads" class="form-control" value="${escapeHtml(settings.downloads_folder)}">
+                  </label>
+                  <label class="form-label">Quando o arquivo já existir
+                    <select id="setting-file-policy" class="form-select">
+                      <option value="block" ${settings.existing_file_policy === 'block' ? 'selected' : ''}>Bloquear e solicitar conferência</option>
+                      <option value="replace" ${settings.existing_file_policy === 'replace' ? 'selected' : ''}>Apagar o arquivo anterior e salvar</option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+              <section class="card settings-card" id="settings-retention">
+                <div class="settings-section-head section-copy-head"><div><h3>Retenção e recuperação</h3><p>Prazos de conservação, backups e restauração do catálogo.</p></div></div>
+                <div class="settings-grid settings-retention-grid">
+                  <label class="form-label">Retenção do histórico (dias)
+                    <input id="setting-history-retention" class="form-control" type="number" min="30" max="730" value="${escapeHtml(settings.history_retention_days || 365)}">
+                  </label>
+                  <label class="form-label">Retenção de relatórios e evidências (dias)
+                    <input id="setting-artifact-retention" class="form-control" type="number" min="15" max="365" value="${escapeHtml(settings.artifact_retention_days || 90)}">
+                  </label>
+                </div>
+                <div class="settings-information">A retenção automática usa os prazos salvos. A remoção imediata e seletiva fica em Limpeza local.</div>
+                <div id="settings-backup-list">${settingsAdministrationPresenter.backups(application.backups || [], formatHistoryTime, formatFileSize)}</div>
+              </section>
             </section>
 
-            <section class="card settings-card" id="settings-retention" data-settings-panel="files" ${settingsSection === 'files' ? '' : 'hidden'}>
-              <div class="settings-section-head"><span class="settings-section-number">04</span><div><h3>Retenção e recuperação</h3><p>Prazos de conservação, backups e restauração do catálogo.</p></div></div>
-              <div class="settings-grid settings-retention-grid">
-                <label class="form-label">Retenção do histórico (dias)
-                  <input id="setting-history-retention" class="form-control" type="number" min="30" max="730" value="${escapeHtml(settings.history_retention_days || 365)}">
-                </label>
-                <label class="form-label">Retenção de relatórios e evidências (dias)
-                  <input id="setting-artifact-retention" class="form-control" type="number" min="15" max="365" value="${escapeHtml(settings.artifact_retention_days || 90)}">
-                </label>
-              </div>
-              <div class="settings-information">A limpeza preserva a integridade da trilha mantida e remove somente artefatos que excederem os prazos configurados.</div>
-              ${settingsAdministrationPresenter.backups(application.backups || [], formatHistoryTime, formatFileSize)}
+            <section class="settings-module" id="settings-module-cleanup" data-settings-module="cleanup" aria-labelledby="settings-title-cleanup">
+              <header class="settings-module-heading"><h3 id="settings-title-cleanup" tabindex="-1">Limpeza local</h3><p>Gerencie o espaço ocupado pelos arquivos técnicos deste computador.</p></header>
+              ${LocalCleanupPanel.markup()}
             </section>
 
-            <section class="settings-admin-panel" id="settings-monitoring" data-settings-panel="monitoring" ${settingsSection === 'monitoring' ? '' : 'hidden'}>
-              ${monitoringPresenter.render(application.monitoring || {})}
-              ${settingsAdministrationPresenter.checkpoint(application.pending_checkpoint, session.data.companies?.[application.pending_checkpoint?.company]?.name || application.pending_checkpoint?.company, actionLabel(application.pending_checkpoint?.action))}
-              ${settingsAdministrationPresenter.reports(application.reports || [], session.data.companies, actionLabel, formatHistoryTime)}
+            <section class="settings-module" id="settings-module-security" data-settings-module="security" aria-labelledby="settings-title-security">
+              <header class="settings-module-heading"><h3 id="settings-title-security" tabindex="-1">Segurança</h3><p>Status dos controles corporativos.</p></header>
+              <section class="card settings-card" id="settings-security">
+                <div class="settings-section-head section-copy-head"><div><h3>Segurança corporativa</h3><p>Integridade das configurações, da auditoria e do pacote instalado.</p></div><span class="health-badge ${security.ready ? 'ok' : 'warn'}">${security.ready ? 'Verificada' : 'Atenção'}</span></div>
+                <div class="security-control-grid">
+                  <article><small>Configurações</small><strong>${security.configuration_integrity === 'verified' ? 'Integridade verificada' : 'Aguardando validação'}</strong><span>HMAC-SHA256 com chave protegida pelo Windows</span></article>
+                  <article><small>Trilha de auditoria</small><strong>${security.audit_integrity === 'verified' ? 'Cadeia íntegra' : 'Falha detectada'}</strong><span>Eventos encadeados contra alteração retroativa</span></article>
+                  <article><small>Armazenamento local</small><strong>${security.local_storage === 'restricted_acl' ? 'Acesso restrito' : 'Permissões padrão'}</strong><span>Usuário atual, SYSTEM e Administradores autorizados</span></article>
+                  <article><small>Atualizadores</small><strong>${security.update_policy === 'restricted_path_and_name' ? 'Execução restrita' : 'Política não verificada'}</strong><span>Caminho e nomes autorizados, sem desvio de política</span></article>
+                  <article><small>Identidade Windows</small><strong>${escapeHtml(security.identity?.domain ? security.identity.domain + '\\' + security.identity.user : security.identity?.user || 'Não identificada')}</strong><span>${escapeHtml(security.identity?.computer || '')} · ${security.elevated ? 'Processo elevado' : 'Privilégio padrão'}</span></article>
+                  <article><small>Release instalada</small><strong>${security.release?.mode === 'development' ? 'Ambiente de desenvolvimento' : security.release?.manifest_status === 'missing' ? 'Compilação local' : security.release?.signed ? 'Assinatura verificada' : 'Release sem assinatura'}</strong><span>${security.release?.manifest_status === 'missing' ? 'Manifesto ausente. Assinatura corporativa ainda não exigida.' : security.release?.manifest_status === 'mismatch' ? 'O hash do executável não confere com o manifesto.' : security.release?.manifest_status === 'invalid' ? 'Manifesto presente, mas não pôde ser verificado.' : security.release?.verified ? 'Verificação concluída' : 'Verificação indisponível'}</span></article>
+                </div>
+                <div class="settings-information">Estes controles são permanentes e não podem ser desativados pela interface do aplicativo.</div>
+              </section>
             </section>
 
-            <section class="card settings-card" id="settings-security" data-settings-panel="security" ${settingsSection === 'security' ? '' : 'hidden'}>
-              <div class="settings-section-head"><span class="settings-section-number">05</span><div><h3>Segurança corporativa</h3><p>Controles obrigatórios da versão 1.4 para integridade e rastreabilidade.</p></div><span class="health-badge ${security.ready ? 'ok' : 'warn'}">${security.ready ? 'Verificada' : 'Atenção'}</span></div>
-              <div class="security-control-grid">
-                <article><small>Configurações</small><strong>${security.configuration_integrity === 'verified' ? 'Integridade verificada' : 'Aguardando validação'}</strong><span>HMAC-SHA256 com chave protegida pelo Windows</span></article>
-                <article><small>Trilha de auditoria</small><strong>${security.audit_integrity === 'verified' ? 'Cadeia íntegra' : 'Falha detectada'}</strong><span>Eventos encadeados contra alteração retroativa</span></article>
-                <article><small>Armazenamento local</small><strong>${security.local_storage === 'restricted_acl' ? 'Acesso restrito' : 'Permissões padrão'}</strong><span>Usuário atual, SYSTEM e Administradores autorizados</span></article>
-                <article><small>Atualizadores</small><strong>${security.update_policy === 'restricted_path_and_name' ? 'Execução restrita' : 'Política não verificada'}</strong><span>Caminho e nomes autorizados, sem desvio de política</span></article>
-                <article><small>Identidade Windows</small><strong>${escapeHtml(security.identity?.domain ? security.identity.domain + '\\' + security.identity.user : security.identity?.user || 'Não identificada')}</strong><span>${escapeHtml(security.identity?.computer || '')} · ${security.elevated ? 'Processo elevado' : 'Privilégio padrão'}</span></article>
-                <article><small>Release instalada</small><strong>${security.release?.mode === 'development' ? 'Ambiente de desenvolvimento' : security.release?.manifest_status === 'missing' ? 'Compilação local' : security.release?.signed ? 'Assinatura verificada' : 'Release sem assinatura'}</strong><span>${security.release?.manifest_status === 'missing' ? 'Manifesto ausente. Assinatura corporativa ainda não exigida.' : security.release?.manifest_status === 'mismatch' ? 'O hash do executável não confere com o manifesto.' : security.release?.manifest_status === 'invalid' ? 'Manifesto presente, mas não pôde ser verificado.' : security.release?.verified ? 'Verificação concluída' : 'Verificação indisponível'}</span></article>
-              </div>
-              <div class="settings-information">Estes controles são permanentes e não podem ser desativados pela interface do aplicativo.</div>
-            </section>
-
-            <section class="settings-admin-panel" id="settings-versions" data-settings-panel="versions" ${settingsSection === 'versions' ? '' : 'hidden'}>
-              ${releasePresenter.render(application.release || {}, releaseCheck, true)}
+            <section class="settings-module" id="settings-module-versions" data-settings-module="versions" aria-labelledby="settings-title-versions">
+              <header class="settings-module-heading"><h3 id="settings-title-versions" tabindex="-1">Versões</h3><p>Distribuição e notas do aplicativo.</p></header>
+              <section class="settings-admin-panel" id="settings-versions">
+                ${releasePresenter.render(application.release || {}, releaseCheck, true)}
+              </section>
             </section>
           </div>
         </div>
-
-        <div class="settings-actions">
-          <span class="settings-save-state" id="settings-save-state"><span></span>Todas as alterações estão salvas</span>
-          <button class="btn" id="cancel-settings" type="button">Cancelar</button>
+        <div class="settings-actions" id="settings-save-bar" hidden>
+          <span class="settings-save-state is-dirty" id="settings-save-state" role="status"><span></span>Alterações não salvas</span>
+          <button class="btn" id="cancel-settings" type="button">Descartar alterações</button>
           <button class="btn btn-primary" id="save-settings" type="button">Salvar configurações</button>
         </div>
-      </section>
-    `;
-    const saveState = document.getElementById('settings-save-state');
+      </section>`;
+
+    const saveBar = dom.byId('settings-save-bar');
+    saveBar.hidden = !session.settingsDirty;
     const markSettingsDirty = () => {
       session.settingsDirty = true;
-      saveState.classList.add('is-dirty');
-      saveState.lastChild.textContent = 'Alterações pendentes';
+      saveBar.hidden = false;
     };
-    const themeToggle = document.getElementById('setting-theme-toggle');
+    const themeToggle = dom.byId('setting-theme-toggle');
     themeToggle.addEventListener('click', () => {
       const dark = document.documentElement.dataset.theme !== 'dark';
       applyAppearance({theme: dark ? 'dark' : 'light'});
@@ -849,34 +865,88 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       themeToggle.querySelector('.theme-label-light').classList.toggle('theme-label-active', !dark);
       themeToggle.querySelector('.theme-label-dark').classList.toggle('theme-label-active', dark);
     });
-    const cancelSettings = () => {
-      applyAppearance(session.data.settings);
-      session.settingsDirty = false;
-      showDashboard();
-    };
     viewRoot.querySelectorAll('.settings-view [id^="setting-"]').forEach(control => {
       control.addEventListener('input', markSettingsDirty);
       control.addEventListener('change', markSettingsDirty);
     });
-    viewRoot.querySelectorAll('[data-settings-section]').forEach(button => {
-      button.addEventListener('click', () => {
-        settingsSection = button.dataset.settingsSection;
-        viewRoot.querySelectorAll('[data-settings-section]').forEach(item => item.classList.toggle('is-active', item === button));
-        viewRoot.querySelectorAll('[data-settings-panel]').forEach(panel => { panel.hidden = panel.dataset.settingsPanel !== settingsSection; });
-        viewRoot.scrollIntoView({behavior: 'smooth', block: 'start'});
-      });
+    viewRoot.querySelector('.settings-navigation').addEventListener('click', event => {
+      const link = event.target.closest('[data-settings-section]');
+      if (!link) return;
+      event.preventDefault();
+      jumpToSettingsSection(link.dataset.settingsSection, true);
     });
     bindSettingsAdministration();
-    document.getElementById('cancel-settings').addEventListener('click', cancelSettings);
-    document.getElementById('save-settings').addEventListener('click', () => saveSettings(true));
+    const cleanup = new LocalCleanupPanel(dom.byId('local-cleanup'), {
+      clean: (token = '', categories = null) => {
+        if (!api()?.clean_local_storage) throw new Error('O agente Windows está indisponível.');
+        return api().clean_local_storage(token, categories);
+      },
+      review: requestConfirmation,
+      size: formatFileSize,
+      onCleanup: categories => Promise.all([
+        categories.includes('backups') ? refreshSettingsBackups() : null,
+        categories.includes('reports') ? refreshMonitoringReports() : null
+      ])
+    });
+    cleanup.scan();
+    dom.byId('cancel-settings').addEventListener('click', () => {
+      applyAppearance(session.data.settings);
+      session.settingsDirty = false;
+      renderSettings();
+    });
+    dom.byId('save-settings').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await saveSettings(); }
+      finally { button.disabled = false; }
+    });
+    if (settingsSection !== 'general') jumpToSettingsSection(settingsSection);
+    else updateSettingsLocation();
+  }
+
+  function markSettingsLocation(section) {
+    settingsSection = section;
+    for (const link of viewRoot.querySelectorAll('[data-settings-section]')) {
+      const active = link.dataset.settingsSection === section;
+      link.classList.toggle('is-active', active);
+      if (active) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+  }
+
+  function jumpToSettingsSection(section, fromNavigation = false) {
+    const target = document.getElementById(`settings-module-${section}`);
+    if (!target) return;
+    markSettingsLocation(section);
+    target.scrollIntoView({block: 'start', behavior: fromNavigation && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto'});
+    if (fromNavigation) target.querySelector('.settings-module-heading h3').focus({preventScroll: true});
+  }
+
+  function updateSettingsLocation() {
+    if (session.activePage !== 'settings') return;
+    const modules = [...viewRoot.querySelectorAll('[data-settings-module]')];
+    if (!modules.length) return;
+    const active = modules.filter(panel => panel.getBoundingClientRect().top <= 84).at(-1) || modules[0];
+    markSettingsLocation(active.dataset.settingsModule);
   }
 
   function renderReliability() {
     const application = session.data.application || {};
-    viewRoot.innerHTML = notificationPresenter.render(application, notificationFilter, formatHistoryTime);
+    viewRoot.innerHTML = notificationPresenter.render(application, notificationFilter, notificationBusy, notificationLimit);
     document.getElementById('mark-notifications-read').addEventListener('click', markNotificationsRead);
     document.getElementById('clear-notifications').addEventListener('click', clearNotifications);
-    viewRoot.querySelectorAll('.notification-filter').forEach(button => button.addEventListener('click', () => { notificationFilter = button.dataset.filter; renderReliability(); }));
+    viewRoot.querySelectorAll('.notification-filter').forEach(button => button.addEventListener('click', () => {
+      notificationFilter = button.dataset.filter;
+      notificationLimit = 30;
+      renderReliability();
+      viewRoot.querySelector('.notification-filter[aria-pressed="true"]')?.focus();
+    }));
+    document.getElementById('show-more-notifications')?.addEventListener('click', () => {
+      const previousCount = viewRoot.querySelectorAll('.inbox-record').length;
+      notificationLimit += 30;
+      renderReliability();
+      viewRoot.querySelectorAll('.notification-context')[previousCount]?.focus();
+    });
     viewRoot.querySelectorAll('.notification-context').forEach(button => button.addEventListener('click', () => openNotificationContext(button.dataset.page, button.dataset.section)));
   }
 
@@ -891,8 +961,14 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   }
 
   function formatFileSize(value) {
-    const bytes = Number(value || 0);
-    return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    let amount = Math.max(0, Number(value) || 0);
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let unit = 0;
+    while (amount >= 1024 && unit < units.length - 1) {
+      amount /= 1024;
+      unit += 1;
+    }
+    return `${amount.toLocaleString('pt-BR', {maximumFractionDigits: unit ? 1 : 0})} ${units[unit]}`;
   }
 
   async function runDetailedDiagnostic() {
@@ -1077,19 +1153,38 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   }
 
   async function markNotificationsRead() {
-    await api().mark_notifications_read();
-    await loadState();
-    session.activePage = 'reliability';
-    render();
+    await changeNotifications('mark_notifications_read');
   }
 
   async function clearNotifications() {
     const confirmed = await requestConfirmation({title: 'Limpar notificações?', message: 'Os relatórios e o histórico permanecerão armazenados.', confirmLabel: 'Limpar', tone: 'danger'});
     if (!confirmed) return;
-    await api().clear_notifications();
-    await loadState();
-    session.activePage = 'reliability';
-    render();
+    await changeNotifications('clear_notifications');
+  }
+
+  async function changeNotifications(method) {
+    if (notificationBusy) return;
+    notificationBusy = true;
+    renderReliability();
+    try {
+      if (!api()?.[method]) throw new Error('O agente Windows está indisponível.');
+      const result = await api()[method]();
+      if (!result?.ok) throw new Error(result?.error || 'A alteração não foi confirmada.');
+      session.data.application = {
+        ...session.data.application,
+        notifications: result.notifications,
+        unread_notifications: result.unread_notifications
+      };
+      updateTopbarStatus();
+      const cleared = method === 'clear_notifications';
+      showToast(cleared ? 'Notificações limpas' : 'Leitura registrada',
+        `${cleared ? result.removed : result.changed} notificação(ões) atualizada(s).`);
+    } catch (error) {
+      showToast('Não foi possível atualizar as notificações', String(error.message || error), true);
+    } finally {
+      notificationBusy = false;
+      if (session.activePage === 'reliability') renderReliability();
+    }
   }
 
   async function createCatalogBackup() {
@@ -1150,59 +1245,60 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     }
   }
 
-  async function dismissCheckpoint(executionId) {
-    const confirmed = await requestConfirmation({title: 'Descartar esta retomada?', message: 'O relatório e as evidências permanecerão disponíveis na Central.', confirmLabel: 'Descartar', tone: 'danger'});
+  function renderCheckpointCard(application) {
+    const item = application.pending_checkpoint;
+    return settingsAdministrationPresenter.checkpoint(item,
+      session.data.companies?.[item?.company]?.name || item?.company,
+      actionLabel(item?.action), application.pending_checkpoint_ids?.length || 0);
+  }
+
+  async function dismissCheckpoints(executionIds) {
+    const panel = dom.byId('settings-checkpoints');
+    const confirmed = await requestConfirmation({
+      title: executionIds.length === 1 ? 'Descartar esta retomada?' : `Descartar as ${executionIds.length} retomadas pendentes?`,
+      message: 'As execuções selecionadas não poderão mais ser retomadas. Os relatórios, o histórico e as evidências serão preservados.',
+      confirmLabel: 'Descartar', tone: 'danger'
+    });
     if (!confirmed) return;
-    const result = await api().dismiss_checkpoint(executionId);
-    if (!result.ok) {
-      showToast('Não foi possível descartar', result.error || 'Checkpoint não encontrado.', true);
-      return;
+    const buttons = [...panel.querySelectorAll('button:enabled')];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      const result = await api().dismiss_checkpoints(executionIds);
+      if (!result?.ok) throw new Error(result?.error || 'O descarte não foi confirmado.');
+      Object.assign(session.data.application, {
+        pending_checkpoint: result.pending_checkpoint,
+        pending_checkpoint_ids: result.pending_checkpoint_ids
+      });
+      if (panel.isConnected) {
+        const scrollTop = window.scrollY;
+        panel.innerHTML = renderCheckpointCard(session.data.application);
+        window.scrollTo({top: scrollTop, behavior: 'instant'});
+        panel.querySelector('h3')?.focus({preventScroll: true});
+      }
+      showToast(result.failed ? 'Descarte incompleto' : 'Retomadas descartadas',
+        `${result.removed} retomada(s) descartada(s).${result.failed ? ` ${result.failed} não puderam ser descartadas.` : ''}`, Boolean(result.failed));
+    } catch (error) {
+      showToast('Não foi possível descartar', String(error.message || error), true);
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
     }
-    await loadState();
-    session.activePage = 'settings';
-    settingsSection = 'monitoring';
-    render();
   }
 
   function renderAbout() {
-    const version = escapeHtml(session.data.application?.version || '3.0.0');
-    viewRoot.innerHTML = `
-      <section class="about-view">
-        <div class="settings-heading">
-          <div>
-            <h2>Sobre o projeto</h2>
-            <span class="text-small text-muted">Identidade, autoria e repositório oficial do Santri Exportações.</span>
-          </div>
-        </div>
-
-        <section class="card about-hero">
-          <div class="about-hero-content">
-            <h2>Santri Exportações</h2>
-            <p>Aplicação interna do Grupo SH para a SOL ATACADISTA e a HORUS DISTRIBUIDORA.</p>
-            <div class="about-version"><span>Versão ${version}</span><span>Aplicação interna Grupo SH</span><span>Windows Desktop</span><span>Licença de uso corporativo</span></div>
-          </div>
-        </section>
-
-        <section class="card repository-card">
-          <div>
-            <h3>Repositório oficial</h3>
-            <p>A documentação completa, a estrutura do projeto e as orientações de funcionamento estão disponíveis no GitHub.</p>
-          </div>
-          <button class="btn btn-primary" id="open-repository" type="button">Ver projeto no GitHub</button>
-        </section>
-
-        <div class="about-signoff">
-          <strong>Idealizado e desenvolvido por Herbert Vieira</strong>
-          <span>Projeto original criado para o Grupo SH · SOL ATACADISTA e HORUS DISTRIBUIDORA</span>
-        </div>
-      </section>
-    `;
-    document.getElementById('open-repository').addEventListener('click', async () => {
+    viewRoot.innerHTML = aboutPresenter.render(session.data.application || {});
+    dom.byId('about-release-notes').addEventListener('click', () => openNotificationContext('settings', 'versions'));
+    dom.byId('about-diagnostics').addEventListener('click', () => openNotificationContext('settings', 'environment'));
+    dom.byId('open-repository').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
       try {
+        if (!api()?.open_repository) throw new Error('O agente Windows está indisponível.');
         const result = await api().open_repository();
         if (!result?.ok) throw new Error('O navegador não confirmou a abertura.');
       } catch (error) {
         showToast('Não foi possível abrir o GitHub', String(error.message || error), true);
+      } finally {
+        button.disabled = false;
       }
     });
   }
@@ -1222,7 +1318,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       confirmLabel: 'Salvar alterações',
       cancelLabel: 'Continuar sem salvar'
     });
-    if (shouldSave) return saveSettings(false);
+    if (shouldSave) return saveSettings();
     applyAppearance(session.data.settings);
     session.settingsDirty = false;
     return true;
@@ -1248,8 +1344,8 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     return confirmEditorExit();
   }
 
-  async function saveSettings(returnToDashboard = true) {
-    const payload = {
+  function readSettingsForm() {
+    return {
       startup_company: document.getElementById('setting-startup-company').value,
       timeout_minutes: Number(document.getElementById('setting-timeout').value),
       downloads_folder: document.getElementById('setting-downloads').value,
@@ -1261,6 +1357,10 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       artifact_retention_days: Number(document.getElementById('setting-artifact-retention').value),
       theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
     };
+  }
+
+  async function saveSettings() {
+    const payload = readSettingsForm();
     try {
       if (!api()?.save_settings) throw new Error('A ponte com o agente Windows não está disponível.');
       session.data.settings = await api().save_settings(payload);
@@ -1268,7 +1368,8 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       session.settingsDirty = false;
       session.activeCompany = session.data.settings.startup_company;
       showToast('Configurações salvas', 'As preferências gerais foram atualizadas.', false);
-      if (returnToDashboard) showDashboard();
+      const saveBar = document.getElementById('settings-save-bar');
+      if (saveBar) saveBar.hidden = true;
       return true;
     } catch (error) {
       showToast('Não foi possível salvar', String(error.message || error), true);
@@ -1990,6 +2091,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     if (session.activePage === 'settings') return;
     if (!await confirmPendingChanges()) return;
     session.activePage = 'settings';
+    settingsSection = 'general';
     closeEditor();
     progressCard.classList.remove('visible');
     render();
@@ -2001,7 +2103,18 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     progressCard.classList.remove('visible');
     render();
   });
-  globalThis.addEventListener('scroll', updateScrollIndicator, {passive: true});
+  const handleSettingsScroll = () => {
+    if (settingsScrollFrame || session.activePage !== 'settings') return;
+    settingsScrollFrame = requestAnimationFrame(() => {
+      settingsScrollFrame = 0;
+      updateSettingsLocation();
+    });
+  };
+  globalThis.addEventListener('scroll', () => {
+    updateScrollIndicator();
+    handleSettingsScroll();
+  }, {passive: true});
+  globalThis.addEventListener('resize', handleSettingsScroll, {passive: true});
   const sidebarToggle = dom.byId('sidebar-toggle');
   const setSidebarCollapsed = collapsed => {
     document.body.classList.toggle('sidebar-collapsed', collapsed);

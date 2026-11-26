@@ -1,52 +1,85 @@
+import { activityGroups, activityMessage, activityTime } from '../../shared/activity-timeline.js';
+
+const LEVELS = {
+  error: {label: 'Falha', icon: '!'},
+  warning: {label: 'Aviso', icon: '!'},
+  success: {label: 'Sucesso', icon: '✓'},
+  info: {label: 'Informação', icon: 'i'}
+};
+
 export class NotificationPresenter {
   constructor(html) {
-    this.html = html;
+    this.escape = value => html.escape(value);
   }
 
-  render(application, filter, formatTime) {
+  render(application, filter, busy, limit) {
     const notifications = application.notifications || [];
-    const filtered = filter === 'all'
-      ? notifications
-      : notifications.filter(item => item.level === filter);
-    return `<section class="reliability-view">
-      <div class="settings-heading"><div><h2>Central de notificações</h2><span class="text-small text-muted">Avisos operacionais do aplicativo em um único lugar.</span></div><div class="actions"><button class="btn btn-ghost" id="mark-notifications-read" type="button">Marcar todas como lidas</button><button class="btn btn-ghost" id="clear-notifications" type="button">Limpar notificações</button></div></div>
-      <div class="notification-summary card"><strong>${application.unread_notifications || 0}</strong><span>notificação(ões) não lida(s)</span></div>
-      <div class="notification-filters" role="group" aria-label="Filtrar notificações">${this.filters(filter)}</div>
-      <section class="card reliability-card"><div class="notification-list">${filtered.length ? filtered.map(item => this.item(item, formatTime)).join('') : '<div class="empty">Nenhuma notificação encontrada para este filtro.</div>'}</div></section>
+    const unread = notifications.filter(item => !item.read).length;
+    const filters = [
+      ['all', 'Todas', notifications.length],
+      ['unread', 'Não lidas', unread],
+      ...Object.entries(LEVELS).map(([key, level]) => [key, level.label, notifications.filter(item => item.level === key).length])
+    ];
+    const filtered = notifications.filter(item => filter === 'all' || (filter === 'unread' ? !item.read : item.level === filter));
+    const visible = filtered.slice(0, limit);
+    const groups = [...activityGroups(visible)].map(([day, items]) => `<section class="activity-day">
+      <h3>${this.escape(day)}</h3>
+      <ul class="activity-list">${items.map(item => this.item(item)).join('')}</ul>
+    </section>`).join('');
+    const empty = filter === 'unread'
+      ? 'Você está em dia com as notificações.'
+      : 'Nenhuma notificação corresponde a este filtro.';
+    return `<section class="operations-view notifications-view" aria-labelledby="notifications-title">
+      <header class="operations-heading">
+        <div><h2 id="notifications-title">Central de notificações</h2><p>Acompanhe as ocorrências e acesse o detalhe quando precisar agir.</p></div>
+        <div class="actions">
+          <button class="btn" id="mark-notifications-read" type="button" ${unread && !busy ? '' : 'disabled'}>Marcar como lidas</button>
+          <button class="btn btn-ghost" id="clear-notifications" type="button" ${notifications.length && !busy ? '' : 'disabled'}>Limpar notificações</button>
+        </div>
+      </header>
+      <section class="card inbox-toolbar" aria-label="Filtros de notificação">
+        <div class="inbox-summary">
+          <strong>${unread === 1 ? '1 não lida' : unread ? `${unread} não lidas` : 'Nenhuma atualização pendente'}</strong>
+          <span>${notifications.length ? `${visible.length} de ${filtered.length} neste filtro` : 'Novos avisos aparecerão aqui.'}</span>
+        </div>
+        <div class="notification-filters" role="group" aria-label="Filtrar notificações">
+          ${filters.map(([key, label, total]) => `<button class="notification-filter" type="button" aria-pressed="${filter === key}" data-filter="${key}">${label}<span>${total}</span></button>`).join('')}
+        </div>
+      </section>
+      <section class="card activity-feed" aria-label="Notificações recebidas">
+        ${groups || `<div class="activity-empty"><strong>${notifications.length ? 'Nada neste filtro' : 'Nenhuma notificação'}</strong><p>${notifications.length ? empty : 'As próximas ocorrências do aplicativo aparecerão aqui.'}</p></div>`}
+        ${visible.length < filtered.length ? '<div class="inbox-more"><button class="btn" id="show-more-notifications" type="button">Mostrar mais</button></div>' : ''}
+      </section>
     </section>`;
   }
 
-  filters(active) {
-    return [['all', 'Todas'], ['error', 'Falhas'], ['warning', 'Avisos'], ['success', 'Sucessos']]
-      .map(([value, label]) => `<button class="btn ${active === value ? 'btn-primary' : 'btn-ghost'} notification-filter" type="button" data-filter="${value}">${label}</button>`)
-      .join('');
-  }
-
-  item(item, formatTime) {
-    const context = this.context(item);
-    return `<article class="notification-item ${this.escape(item.level)} ${item.read ? '' : 'unread'}"><div class="notification-head"><strong>${this.escape(item.title)}</strong><span class="history-status ${item.level === 'warning' ? 'blocked' : item.level}">${this.levelLabel(item.level)}</span></div><p>${this.escape(item.message)}</p><div class="notification-footer"><time>${this.escape(formatTime(item.timestamp))}</time><button class="btn btn-ghost notification-context" type="button" data-page="${context.page}" data-section="${context.section || ''}">${context.label}</button></div></article>`;
+  item(item) {
+    const [page, section, action] = this.context(item);
+    const key = Object.hasOwn(LEVELS, item.level) ? item.level : 'info';
+    const level = LEVELS[key];
+    return `<li class="inbox-record ${item.read ? '' : 'is-unread'}" data-level="${key}">
+      <span class="inbox-icon" aria-hidden="true">${level.icon}</span>
+      <div class="inbox-copy">
+        <div class="inbox-record-title"><strong>${this.escape(item.title)}</strong>${item.read ? '' : '<span class="inbox-unread">Não lida</span>'}</div>
+        ${activityMessage(item.message, this.escape)}
+      </div>
+      <div class="inbox-record-actions">
+        <span>${level.label}${activityTime(item.timestamp) ? ` · ${this.escape(activityTime(item.timestamp))}` : ''}</span>
+        <button class="btn btn-small notification-context" type="button" data-page="${page}" data-section="${section}">${action}</button>
+      </div>
+    </li>`;
   }
 
   context(item) {
-    const text = `${item.title || ''} ${item.message || ''}`.toLowerCase();
-    if (/versão|release|atualização/.test(text)) return this.target('settings', 'versions', 'Abrir versões');
-    if (/segurança|integridade|assinatura|permiss/.test(text)) return this.target('settings', 'security', 'Abrir segurança');
-    if (/ambiente|santri|atalho|destino/.test(text)) return this.target('settings', 'environment', 'Abrir ambiente');
-    if (/backup|arquivo|retenção|evidência/.test(text)) return this.target('settings', 'files', 'Abrir arquivos');
-    if (/agenda|agend|calendário/.test(text)) return this.target('schedule', '', 'Abrir agenda');
-    if (/monitor|checkpoint|execução|fila/.test(text)) return this.target('settings', 'monitoring', 'Abrir monitoramento');
-    return this.target('history', '', 'Abrir histórico');
-  }
-
-  target(page, section, label) {
-    return {page, section, label};
-  }
-
-  levelLabel(level) {
-    return ({success: 'Sucesso', warning: 'Atenção', error: 'Erro', info: 'Informação'})[level] || level;
-  }
-
-  escape(value) {
-    return this.html.escape(value);
+    const title = String(item.title || '').toLocaleLowerCase('pt-BR');
+    if (item.details?.execution_id || /execução|falha inesperada/.test(title)) {
+      return item.level === 'success' ? ['history', '', 'Ver histórico'] : ['settings', 'monitoring', 'Ver monitoramento'];
+    }
+    if (/versão|release|atualização/.test(title)) return ['settings', 'versions', 'Abrir versões'];
+    if (/segurança|integridade|assinatura/.test(title)) return ['settings', 'security', 'Ver segurança'];
+    if (/backup|arquivo|suporte/.test(title)) return ['settings', 'files', 'Abrir arquivos'];
+    if (/diagnóstico|ambiente|atalho|destino/.test(title)) return ['settings', 'environment', 'Ver ambiente'];
+    if (/agenda|agend|calendário/.test(title)) return ['schedule', '', 'Abrir agenda'];
+    return ['history', '', 'Ver histórico'];
   }
 }

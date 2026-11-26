@@ -1,7 +1,10 @@
 # Notas das versões
 
-## 3.0.0 — Interface e operação
+## 3.0.0 - Interface e operação
 
+- Configurações em uma página contínua, com atalhos para cada seção e limpeza seletiva por tipo de arquivo.
+- Histórico paginado com busca instantânea e notificações agrupadas por data, com ações adaptadas à largura da janela.
+- Tela Sobre reúne as marcas do Grupo SH, dados da instalação, notas da versão e acesso a documentação e suporte.
 - Menu lateral recolhível e identidade visual da empresa ativa. O seletor de tema fica em Configurações.
 - Revisão da sequência e dos destinos dos lotes antes da execução, com detalhes dos resultados na Central de exportações e no Histórico.
 - Tela de abertura com a marca SH ao fundo, estados de conexão, configuração e ambiente, e barra de progresso que chega a 100% somente quando o painel abre sem pendências.

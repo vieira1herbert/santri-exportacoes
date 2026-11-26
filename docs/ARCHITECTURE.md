@@ -46,6 +46,10 @@ A página de Configurações usa uma arquitetura administrativa em três níveis
 
 A Central tem responsabilidade exclusiva de notificação: contabiliza itens não lidos, filtra por severidade e direciona o usuário ao contexto correto. Diagnósticos, observabilidade, checkpoints, relatórios, backups e gerenciamento de releases permanecem em Configurações.
 
+A tela de Configurações apresenta esses módulos em sequência; o menu lateral leva à seção correspondente sem remontar o formulário. A limpeza local trabalha com uma lista permitida de artefatos, mostra a quantidade e o tamanho por categoria e verifica se a lista mudou desde a consulta. A remoção não alcança exportações, eventos de auditoria, checkpoints, backups manuais ou o backup automático mais recente do catálogo.
+
+O teste opcional `python tests/ui_workspace_smoke.py` usa Playwright e o Edge local para validar essas telas em diferentes larguras, com dados e chamadas simulados. A opção `--screenshots .build/ui-workspace-review` gera imagens para revisão visual sem consultar os dados locais do usuário.
+
 `NotificationPresenter` e `SettingsAdministrationPresenter` isolam a composição visual dessas áreas. O ponto de entrada coordena navegação e eventos, sem concentrar a marcação específica de cada funcionalidade.
 
 As categorias administrativas seguem semântica nativa de botão e oferecem estados visuais distintos para repouso, passagem do ponteiro, foco por teclado e seleção ativa.

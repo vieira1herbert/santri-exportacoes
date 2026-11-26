@@ -299,6 +299,7 @@ body.editor-open { overflow: hidden; }
 .footer-note code { color: var(--foreground); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .toast {
   position: fixed;
+  pointer-events: none;
   right: 22px;
   bottom: 22px;
   z-index: 10;
@@ -309,6 +310,7 @@ body.editor-open { overflow: hidden; }
   background: var(--card-solid);
   box-shadow: 0 16px 45px rgba(0, 0, 0, .16);
 }
+body:has(#settings-save-bar:not([hidden])) #toast { bottom: 104px; }
 .toast strong { display: block; margin-bottom: 3px; }
 .toast.error { border-color: rgba(226, 85, 7, .35); }
 .confirmation-overlay {
