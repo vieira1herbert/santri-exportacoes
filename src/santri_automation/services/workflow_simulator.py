@@ -5,6 +5,7 @@ from dataclasses import asdict
 from typing import Any, ClassVar
 
 from ..domain import WorkflowBlueprintRegistry
+from ..domain.streamlit_exports import STREAMLIT_ID, streamlit_root
 
 
 class WorkflowSimulator:
@@ -43,7 +44,11 @@ class WorkflowSimulator:
             "Executor Windows ainda não implementado",
         )
         self._check(
-            checks, "action", action in self.ACTIONS, "Ação suportada", "Ação inválida"
+            checks,
+            "action",
+            action in self.ACTIONS and (workflow_id != STREAMLIT_ID or action == "all"),
+            "Ação suportada",
+            "Ação inválida",
         )
         self._check(
             checks,
@@ -76,6 +81,8 @@ class WorkflowSimulator:
                 inside = os.path.commonpath([company_root, target]) == company_root
             except ValueError:
                 inside = False
+            if workflow_id == STREAMLIT_ID:
+                inside = target == os.path.normcase(str(streamlit_root()))
             self._check(
                 checks,
                 "destination_scope",

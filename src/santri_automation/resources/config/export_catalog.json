@@ -22,6 +22,31 @@
       "folder": "S:\\00. Procurement\\SOL",
       "workflows": [
         {
+          "id": "dashboard_streamlit",
+          "name": "Dashboard Streamlit",
+          "description": "Gera e entrega quatro planilhas XLSX locais, sem publicar.",
+          "path": "Compras · Valor do Estoque · Sugestão de Compra · Produtos",
+          "schedule": {
+            "enabled": false,
+            "entries": []
+          },
+          "destination": "%USERPROFILE%\\Desktop\\Estoques",
+          "filename_prefix": "Dashboard Streamlit",
+          "outputs": [
+            "Pendencia",
+            "Estoque Hoje",
+            "MediaVendas",
+            "Produtos"
+          ],
+          "date_range": {
+            "mode": "may_start_to_today"
+          },
+          "implemented": true,
+          "enabled": true,
+          "last_result": "Pronta para validação",
+          "last_run": "Nunca"
+        },
+        {
           "id": "cadastro_produtos",
           "name": "Cadastro de Produtos",
           "description": "Relação de Produtos · 2 arquivos ODS encadeados",
@@ -114,6 +139,31 @@
       "unit": "1 · BRASILIA",
       "folder": "S:\\00. Procurement\\HORUS",
       "workflows": [
+        {
+          "id": "dashboard_streamlit",
+          "name": "Dashboard Streamlit",
+          "description": "Gera e entrega quatro planilhas XLSX locais, sem publicar.",
+          "path": "Compras · Valor do Estoque · Sugestão de Compra · Produtos",
+          "schedule": {
+            "enabled": false,
+            "entries": []
+          },
+          "destination": "%USERPROFILE%\\Desktop\\Estoques",
+          "filename_prefix": "Dashboard Streamlit",
+          "outputs": [
+            "Pendencia",
+            "Estoque Hoje",
+            "MediaVendas",
+            "Produtos"
+          ],
+          "date_range": {
+            "mode": "may_start_to_today"
+          },
+          "implemented": true,
+          "enabled": true,
+          "last_result": "Pronta para validação",
+          "last_run": "Nunca"
+        },
         {
           "id": "cadastro_produtos",
           "name": "Cadastro de Produtos",

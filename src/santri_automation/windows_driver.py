@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -98,7 +99,7 @@ class WindowsSantriDriver:
         "Relatórios->Entradas->Compras->Compras",
         "Relatórios->#6->#0->#0",
     )
-    PURCHASE_COMPANY_SEARCH = (650, 130)
+    PURCHASE_COMPANY_SEARCH = (658, 130)
     PURCHASE_START_DATE = (760, 181)
     PURCHASE_END_DATE = (905, 181)
     PURCHASE_STATUS_OPEN = (990, 282)
@@ -373,6 +374,7 @@ class WindowsSantriDriver:
         downloads_root: Path | None = None,
         existing_file_policy: str = "block",
         timeout_seconds: int = 600,
+        streamlit_filters: bool = False,
     ) -> tuple[Path, ...]:
         company = self._company(company_key)
         current_date = execution_date or date.today()
@@ -387,6 +389,8 @@ class WindowsSantriDriver:
         relation = self._get_or_open_stock_relation(main, company_key)
         self.log("Selecionando todas as empresas do Estoque Disponível...")
         self._configure_stock_relation(relation, include_asset_consumption)
+        if streamlit_filters:
+            self._apply_streamlit_stock_filters(relation)
         self.log("Processando Estoque Disponível no Santri...")
         relation.click_input(coords=self.PROCESS_BUTTON)
         self._confirm_long_process(relation)
@@ -406,6 +410,138 @@ class WindowsSantriDriver:
         self.log(f"Arquivo criado: {destination}")
         self._return_to_main(relation, main)
         return (destination,)
+
+    def _click_exact_report_control(self, relation: HwndWrapper, label: str) -> None:
+        self._exact_report_control(relation, label).click_input()
+
+    @staticmethod
+    def _exact_report_control(relation: HwndWrapper, label: str) -> HwndWrapper:
+        controls = [
+            control
+            for control in relation.descendants()
+            if control.is_visible()
+            and control.is_enabled()
+            and control.window_text().replace("&", "").strip().casefold()
+            == label.casefold()
+        ]
+        if len(controls) != 1:
+            raise SantriAutomationError(f'Controle único não localizado: "{label}".')
+        return controls[0]
+
+    def _apply_streamlit_stock_filters(self, relation: HwndWrapper) -> None:
+        label = "diminuir do estoque locais que estão definidos para ignorar na regra de reserva"
+        matches = [
+            control
+            for control in relation.descendants()
+            if control.is_visible()
+            and control.is_enabled()
+            and " ".join(control.window_text().replace("&", "").casefold().split())
+            == label
+            and callable(getattr(control, "get_check_state", None))
+        ]
+        if len(matches) != 1:
+            raise SantriAutomationError(
+                "A opção de locais ignorados na reserva não foi localizada."
+            )
+        checkbox = matches[0]
+        if checkbox.get_check_state() != 1:
+            checkbox.click_input()
+        if checkbox.get_check_state() != 1:
+            raise SantriAutomationError(
+                "O Santri não confirmou a opção de locais ignorados na reserva."
+            )
+        stock_type = self._exact_report_control(
+            relation, "Disponível + transferências pendentes"
+        )
+        if stock_type.get_check_state() != 1:
+            stock_type.click_input()
+        if stock_type.get_check_state() != 1:
+            raise SantriAutomationError("O Santri não confirmou a situação do estoque.")
+
+    def export_streamlit_sales_average(
+        self, company_key: str, destination: Path, timeout_seconds: int
+    ) -> Path:
+        main = self._get_or_open_main(company_key, self._company(company_key))
+
+        def find_report() -> HwndWrapper | None:
+            return next(
+                (
+                    control
+                    for control in main.descendants()
+                    if control.is_visible()
+                    and control.window_text().startswith("Sugestão de Compra -")
+                ),
+                None,
+            )
+
+        relation = find_report()
+        if relation is None:
+            self._select_report_menu(
+                main,
+                ("Entradas->Sugestão de compras", "Entradas->#0"),
+                "Entradas > Sugestão de compras",
+            )
+        deadline = time.monotonic() + 30
+        while relation is None and time.monotonic() < deadline:
+            relation = find_report()
+            if relation is None:
+                time.sleep(0.5)
+        if relation is None:
+            raise SantriAutomationError("O relatório Sugestão de Compra não abriu.")
+        self._prepare_relation_window(main, relation)
+        relation.click_input(coords=self.PROCESS_BUTTON)
+        self._confirm_streamlit_sales_processing(relation)
+        self._wait_for_result(relation, timeout_seconds=timeout_seconds)
+        self._export_spreadsheet(
+            relation,
+            destination,
+            button_coords=(70, 414),
+            model_label="modelo 7",
+            confirm_sales_months=True,
+        )
+        self._validate_ods_file(destination)
+        self._return_to_main(relation, main)
+        return destination
+
+    def _confirm_streamlit_sales_processing(self, relation: HwndWrapper) -> None:
+        prompts = (
+            "nenhum produto ou fabricante foi selecionado",
+            "não foi definido a quantidade de dias para suprimento",
+        )
+        confirmed: set[int] = set()
+        for index, prompt in enumerate(prompts, start=1):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                windows = Desktop(backend="win32").windows(
+                    process=relation.process_id(), visible_only=True
+                )
+                for window in windows:
+                    if (
+                        window.class_name() != "T_FormQuestionar"
+                        or window.handle in confirmed
+                    ):
+                        continue
+                    controls = window.descendants()
+                    message = " ".join(c.window_text() for c in controls).casefold()
+                    if prompt not in message and (
+                        message.strip() or not self._is_sales_warning_shape(window)
+                    ):
+                        continue
+                    window.set_focus()
+                    keyboard.send_keys("s")
+                    confirmed.add(window.handle)
+                    self.log(f"Sugestão de Compra: tecla S enviada no aviso {index}.")
+                    break
+                else:
+                    time.sleep(0.2)
+                    continue
+                break
+
+    @staticmethod
+    def _is_sales_warning_shape(window: HwndWrapper) -> bool:
+        bounds = window.rectangle()
+        # The Santri draws this Yes/No modal itself. Its processing banner is wider.
+        return bounds.height() > 0 and 2.7 <= bounds.width() / bounds.height() <= 3.2
 
     def redirect_estoque_disponivel(
         self,
@@ -1301,9 +1437,20 @@ class WindowsSantriDriver:
         )
         self._select_combo_text(asset, "Não")
         self._select_combo_text(consumption, "Não")
+        for label, control in (
+            ("Ativo imobilizado", asset),
+            ("Uso e consumo", consumption),
+        ):
+            if control.selected_text().strip().casefold() != "não":
+                raise SantriAutomationError(f"O Santri não confirmou Não em {label}.")
         self.log("Ativo imobilizado e Uso e consumo definidos como Não.")
 
-    def _confirm_long_process(self, relation: HwndWrapper) -> None:
+    def _confirm_long_process(
+        self,
+        relation: HwndWrapper,
+        allow_fallback: bool = True,
+        prompt: str = "processo poderá levar alguns minutos",
+    ) -> None:
         deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline:
             for window in Desktop(backend="win32").windows(visible_only=True):
@@ -1315,16 +1462,22 @@ class WindowsSantriDriver:
                 except Exception:
                     pass
                 joined = " ".join(texts).lower()
-                if "processo poderá levar alguns minutos" not in joined:
+                if prompt not in joined:
                     continue
                 window.set_focus()
                 for control in window.descendants():
-                    if control.window_text().strip().lower() == "sim":
+                    if control.window_text().replace("&", "").strip().lower() == "sim":
                         control.click_input()
                         return
+                if not allow_fallback:
+                    raise SantriAutomationError(
+                        "Botão Sim não localizado na confirmação."
+                    )
                 keyboard.send_keys("{ENTER}")
                 return
             time.sleep(0.3)
+        if not allow_fallback:
+            return
         rectangle = relation.rectangle()
         mouse.click(
             coords=(
@@ -1619,6 +1772,8 @@ class WindowsSantriDriver:
         button_coords: tuple[int, int] | None = None,
         confirm_analytic: bool = False,
         confirm_stock_model: bool = False,
+        model_label: str | None = None,
+        confirm_sales_months: bool = False,
     ) -> None:
         before_handles = {
             window.handle
@@ -1628,7 +1783,11 @@ class WindowsSantriDriver:
         if confirm_analytic:
             self._confirm_transfer_analytic()
         if confirm_stock_model:
-            self._confirm_stock_model()
+            self._confirm_stock_model(relation.process_id())
+        if model_label:
+            self._confirm_report_model(model_label, relation.process_id())
+        if confirm_sales_months:
+            self._confirm_streamlit_sales_months()
 
         deadline = time.monotonic() + 45
         dialog = None
@@ -1638,10 +1797,16 @@ class WindowsSantriDriver:
                 return
             for window in Desktop(backend="win32").windows(visible_only=True):
                 title = window.window_text().lower()
-                if window.handle not in before_handles and (
-                    window.class_name() == "#32770"
-                    or "salvar" in title
-                    or "save" in title
+                if (
+                    window.process_id() == relation.process_id()
+                    and window.handle not in before_handles
+                    and (
+                        "salvar" in title
+                        or "save" in title
+                        or (
+                            not confirm_sales_months and window.class_name() == "#32770"
+                        )
+                    )
                 ):
                     dialog = window
                     break
@@ -1654,11 +1819,7 @@ class WindowsSantriDriver:
                 "O Santri não abriu a janela para salvar a planilha."
             )
 
-        dialog.set_focus()
-        keyboard.send_keys("%n")
-        keyboard.send_keys("^a")
-        keyboard.send_keys(str(destination), with_spaces=True)
-        keyboard.send_keys("{ENTER}")
+        self._save_spreadsheet_dialog(dialog, destination)
 
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
@@ -1667,6 +1828,24 @@ class WindowsSantriDriver:
                 return
             time.sleep(1)
         raise SantriAutomationError(f"O arquivo não foi criado em {destination}.")
+
+    def _save_spreadsheet_dialog(self, dialog: HwndWrapper, destination: Path) -> None:
+        dialog.set_focus()
+        edits = [
+            control
+            for control in dialog.descendants(class_name="Edit")
+            if control.is_visible()
+            and control.is_enabled()
+            and control.control_id() == 1001
+        ]
+        if len(edits) != 1:
+            raise SantriAutomationError(
+                "O campo Nome do diálogo Salvar como não foi localizado."
+            )
+        edits[0].set_edit_text(str(destination))
+        if edits[0].window_text() != str(destination):
+            raise SantriAutomationError("O Santri não aceitou o caminho de gravação.")
+        self._click_exact_report_control(dialog, "Salvar")
 
     def _confirm_transfer_analytic(self) -> None:
         selector = Desktop(backend="win32").window(title="Selecionar")
@@ -1687,10 +1866,75 @@ class WindowsSantriDriver:
                 "Não foi possível confirmar o relatório analítico."
             ) from error
 
-    def _confirm_stock_model(self) -> None:
+    def _confirm_stock_model(self, process_id: int) -> None:
+        self._confirm_report_model("dados por empresa - modelo 2", process_id)
+        self.log(
+            "Formato de Valor do Estoque confirmado: Dados por empresa - modelo 2."
+        )
+
+    def _confirm_streamlit_sales_months(self) -> None:
+        selector = Desktop(backend="win32").window(title="Buscar Dados Gerais")
+        try:
+            selector.wait("exists visible enabled", timeout=20)
+        except PywinautoTimeoutError as error:
+            raise SantriAutomationError(
+                "A seleção de meses do Modelo 7 não abriu."
+            ) from error
+        dialog = selector.wrapper_object()
+        self._select_streamlit_sales_months(dialog)
+        try:
+            selector.wait_not("visible", timeout=15)
+        except PywinautoTimeoutError as error:
+            raise SantriAutomationError(
+                "O Santri não confirmou os meses do Modelo 7."
+            ) from error
+
+    def _select_streamlit_sales_months(self, dialog: HwndWrapper) -> None:
+        months = {}
+        for control in dialog.descendants():
+            match = re.fullmatch(
+                r"(0[1-9]|1[0-2])/(\d{4})", control.window_text().strip()
+            )
+            if not match or not control.is_visible() or not control.is_enabled():
+                continue
+            month, year = map(int, match.groups())
+            key = (year, month)
+            if key in months or not callable(getattr(control, "get_check_state", None)):
+                raise SantriAutomationError(
+                    "Não foi possível identificar os controles de mês."
+                )
+            months[key] = control
+        if not months:
+            raise SantriAutomationError(
+                "Nenhum mês disponível foi encontrado no Modelo 7."
+            )
+        selected = set(sorted(months)[-5:])
+        for desired in (False, True):
+            for key, control in months.items():
+                if (key in selected) != desired:
+                    continue
+                if control.get_check_state() != int(desired):
+                    control.click_input()
+                if control.get_check_state() != int(desired):
+                    raise SantriAutomationError(
+                        "O Santri não aplicou a seleção de meses."
+                    )
+        if dialog.class_name() == "TFormBuscarDadosGerais":
+            bounds = dialog.rectangle()
+            dialog.click_input(
+                coords=(round(bounds.width() * 0.17), round(bounds.height() * 0.92))
+            )
+        else:
+            self._click_exact_report_control(dialog, "OK")
+
+    def _confirm_report_model(self, label: str, process_id: int) -> None:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            for window in Desktop(backend="win32").windows(visible_only=True):
+            for window in Desktop(backend="win32").windows(
+                process=process_id, visible_only=True
+            ):
+                if window.class_name() != "T_FormSelecionarOpcao":
+                    continue
                 descendants = []
                 try:
                     descendants = window.descendants()
@@ -1701,30 +1945,39 @@ class WindowsSantriDriver:
                     *(control.window_text() for control in descendants),
                 ]
                 joined = " ".join(texts).lower()
-                if "dados por empresa - modelo 2" not in joined:
+                if label not in joined:
                     continue
                 window.set_focus()
                 option = next(
                     (
                         control
                         for control in descendants
-                        if "dados por empresa - modelo 2"
-                        in control.window_text().strip().lower()
+                        if label == control.window_text().strip().casefold()
+                        and control.is_visible()
+                        and control.is_enabled()
                     ),
                     None,
                 )
-                if option is not None:
-                    option.click_input()
-                for control in descendants:
-                    if control.window_text().strip().lower() in {"ok", "&ok"}:
-                        control.click_input()
-                        return
-                keyboard.send_keys("{ENTER}")
+                if option is None:
+                    continue
+                option.click_input()
+                if option.get_check_state() != 1:
+                    raise SantriAutomationError(f"O Santri não marcou '{label}'.")
+                bounds = window.rectangle()
+                window.click_input(
+                    coords=(round(bounds.width() * 0.11), round(bounds.height() * 0.94))
+                )
+                try:
+                    Desktop(backend="win32").window(handle=window.handle).wait_not(
+                        "visible", timeout=15
+                    )
+                except PywinautoTimeoutError as error:
+                    raise SantriAutomationError(
+                        f"O Santri não confirmou '{label}'."
+                    ) from error
                 return
             time.sleep(0.3)
-        raise SantriAutomationError(
-            "A seleção 'Dados por empresa - modelo 2' não foi aberta."
-        )
+        raise SantriAutomationError(f"A seleção '{label}' não foi aberta.")
 
     def _return_to_main(
         self,
@@ -1770,6 +2023,14 @@ class WindowsSantriDriver:
             raise SantriAutomationError(
                 "Não foi possível fechar a tela do relatório no Santri."
             ) from last_error
+        if not main.is_enabled():
+            self._dismiss_spreadsheet_success(main)
+        if not self._wait_until_window_ready(
+            main, time.monotonic() + 15, stable_seconds=1, responsive_grace_seconds=0
+        ):
+            raise SantriAutomationError(
+                "A tela principal ainda está bloqueada após a exportação."
+            )
         self._ensure_main_maximized(main)
         self.log("Tela do relatório fechada; Santri pronto na tela inicial.")
 
@@ -1778,7 +2039,9 @@ class WindowsSantriDriver:
         relation: HwndWrapper,
     ) -> None:
         time.sleep(1.2)
-        for window in Desktop(backend="win32").windows(visible_only=True):
+        for window in Desktop(backend="win32").windows(
+            process=relation.process_id(), visible_only=True
+        ):
             try:
                 descendants = window.descendants()
             except Exception:
@@ -1786,7 +2049,15 @@ class WindowsSantriDriver:
             joined = " ".join(
                 [window.window_text(), *(item.window_text() for item in descendants)]
             ).lower()
-            if not any(
+            bounds = window.rectangle()
+            native_notice = (
+                window.class_name() == "T_FormInformacoes"
+                and window.window_text().strip().casefold() == "aviso"
+                and not descendants
+                and bounds.height() > 0
+                and 3.2 <= bounds.width() / bounds.height() <= 3.8
+            )
+            if not native_notice and not any(
                 phrase in joined
                 for phrase in (
                     "planilha gerada com sucesso",
@@ -1795,38 +2066,17 @@ class WindowsSantriDriver:
             ):
                 continue
             window.set_focus()
-            for control in descendants:
-                if control.window_text().strip().lower() in {"ok", "&ok"}:
-                    control.click_input()
-                    time.sleep(0.4)
-                    self.log("Aviso de planilha gerada confirmado.")
-                    return
             keyboard.send_keys("{ENTER}")
-            time.sleep(0.4)
-            if relation.is_enabled():
-                self.log("Aviso de planilha gerada confirmado.")
-                return
-        rectangle = relation.rectangle()
-        mouse.click(
-            coords=(
-                rectangle.left + self.SPREADSHEET_SUCCESS_OK[0],
-                rectangle.top + self.SPREADSHEET_SUCCESS_OK[1],
-            )
-        )
-
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if relation.is_enabled():
-                self.log("Aviso 'Planilha gerada com sucesso' confirmado.")
-                return
-            time.sleep(0.2)
-
-        keyboard.send_keys("{ENTER}")
-        time.sleep(0.5)
-        if not relation.is_enabled():
-            raise SantriAutomationError(
-                "Não foi possível confirmar o aviso de planilha gerada."
-            )
+            try:
+                Desktop(backend="win32").window(handle=window.handle).wait_not(
+                    "visible", timeout=8
+                )
+            except PywinautoTimeoutError as error:
+                raise SantriAutomationError(
+                    "O aviso de gravação não fechou após Enter."
+                ) from error
+            self.log("Aviso de planilha gerada confirmado com Enter.")
+            return
 
     def _company(self, company_key: str) -> CompanyDefinition:
         try:

@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ import webview
 from . import __version__
 from .catalog import ExportCatalog
 from .config import load_config
+from .domain.streamlit_exports import STREAMLIT_ID, STREAMLIT_REPORTS
 from .executors import ExecutionContext, ExecutorRegistry, build_default_registry
 from .platform import (
     PersistentExecutionQueue,
@@ -153,6 +154,7 @@ class DashboardApi:
         notifications = self.reliability.notifications.list()
         state["application"] = {
             "version": __version__,
+            "workflow_sequence": self.execution_planner.WORKFLOW_SEQUENCE,
             "security": security,
             "health": health,
             "monitoring": monitoring,
@@ -723,6 +725,38 @@ class DashboardApi:
             )
         return result
 
+    def review_batch(self, company_key: str, workflow_ids: list[str]) -> dict[str, Any]:
+        self._validate_company(company_key)
+        catalog = self.catalog.load()
+        request = self.execution_planner.prepare(
+            catalog, company_key, workflow_ids, "all"
+        )
+        run_date = date.today()
+        items = []
+        for workflow in request.workflows:
+            if not workflow.get("enabled") or not workflow.get("implemented"):
+                raise ValueError("Selecione somente exportações habilitadas e prontas.")
+            destination = str(workflow.get("destination") or "")
+            destinations = [destination] if destination else []
+            streamlit = workflow["id"] == STREAMLIT_ID
+            if streamlit and destination:
+                destinations = [
+                    str(report.output_path(Path(destination), company_key, run_date))
+                    for report in STREAMLIT_REPORTS
+                ]
+            items.append(
+                {
+                    "id": workflow["id"],
+                    "name": workflow["name"],
+                    "destinations": destinations,
+                    "streamlit": streamlit,
+                }
+            )
+        return {
+            "company_name": catalog["companies"][company_key]["name"],
+            "items": items,
+        }
+
     def run_workflows(
         self,
         company_key: str,
@@ -799,18 +833,25 @@ class DashboardApi:
                 self._emit_progress(message)
 
             for workflow in selected:
+                streamlit_report = workflow.get("streamlit_report")
+                workflow_display_name = (
+                    f"{workflow['name']} · {streamlit_report}"
+                    if streamlit_report
+                    else workflow["name"]
+                )
                 self._append_history(
                     company=company_key,
                     workflow_id=workflow["id"],
-                    workflow_name=workflow["name"],
+                    workflow_name=workflow_display_name,
                     category="execution",
                     action=action,
                     status="started",
                     source=source,
-                    message=(f"Execução de “{workflow['name']}” iniciada."),
+                    message=(f"Execução de “{workflow_display_name}” iniciada."),
                     details={
                         "preflight": preflight,
                         "temporary_parameters": request.uses_temporary_options,
+                        "streamlit_report": streamlit_report,
                     },
                 )
 
@@ -822,19 +863,47 @@ class DashboardApi:
             generated: list[Path] = []
 
             for workflow in selected:
-                current_workflow = workflow
+                streamlit_report = workflow.get("streamlit_report")
+                workflow_display_name = (
+                    f"{workflow['name']} · {streamlit_report}"
+                    if streamlit_report
+                    else workflow["name"]
+                )
+                current_workflow = {**workflow, "name": workflow_display_name}
                 if not workflow.get("implemented"):
                     raise SantriAutomationError(
                         f"A exportação “{workflow['name']}” ainda está "
                         "em configuração."
                     )
 
-                self._emit_progress(f"Iniciando o fluxo completo: {workflow['name']}.")
+                execution_name = (
+                    f"exportação individual {streamlit_report}"
+                    if streamlit_report
+                    else (
+                        "fluxo completo"
+                        if action == "all"
+                        else (
+                            "exportação"
+                            if action == "export"
+                            else (
+                                "redirecionamento"
+                                if action == "redirect"
+                                else "atualização da base"
+                            )
+                        )
+                    )
+                )
+                self._emit_progress(
+                    f"Iniciando {execution_name}: {workflow_display_name}."
+                )
                 session.record(
                     "workflow",
                     "running",
-                    f"Iniciando {workflow['name']}.",
-                    {"workflow_id": workflow["id"]},
+                    f"Iniciando {workflow_display_name}.",
+                    {
+                        "workflow_id": workflow["id"],
+                        "streamlit_report": streamlit_report,
+                    },
                 )
                 prefix = str(workflow.get("filename_prefix") or "").strip()
                 destination = str(workflow.get("destination") or "").strip()
@@ -860,6 +929,7 @@ class DashboardApi:
                     include_asset_consumption=bool(
                         workflow.get("include_asset_consumption", False)
                     ),
+                    streamlit_report=streamlit_report,
                     workflow_id=workflow_id,
                     step_runner=lambda name, operation, workflow_id=workflow_id, retry_count=retry_count: self._run_queue_aware_step(
                         queue_job_id, session, workflow_id, name, operation, retry_count
@@ -874,7 +944,15 @@ class DashboardApi:
                     (
                         "Fluxo completo"
                         if action == "all"
-                        else "Base atualizada" if action == "update" else "Concluído"
+                        else (
+                            "Base atualizada"
+                            if action == "update"
+                            else (
+                                f"Concluído · {streamlit_report}"
+                                if streamlit_report
+                                else "Concluído"
+                            )
+                        )
                     ),
                     datetime.now().strftime("%d/%m · %H:%M"),
                 )
@@ -886,20 +964,29 @@ class DashboardApi:
                     action=action,
                     status="success",
                     source=source,
-                    message=f"Execução de “{workflow['name']}” concluída.",
+                    message=f"Execução de “{workflow_display_name}” concluída.",
                     details={
                         "paths": [str(path) for path in paths],
                         "artifacts": self._artifact_evidence(paths),
+                        "streamlit_report": streamlit_report,
                     },
                 )
                 session.record(
                     "workflow",
                     "success",
-                    f"Fluxo concluído: {workflow['name']}.",
-                    {"workflow_id": workflow["id"]},
+                    f"Execução concluída: {workflow_display_name}.",
+                    {
+                        "workflow_id": workflow["id"],
+                        "streamlit_report": streamlit_report,
+                    },
                 )
 
-            if action == "all":
+            if len(selected) == 1 and selected[0].get("streamlit_report"):
+                message = (
+                    f"Exportação individual “{selected[0]['streamlit_report']}” "
+                    "gerada com sucesso."
+                )
+            elif action == "all":
                 message = (
                     f"{len(selected)} fluxo(s) completo(s) executado(s) " "com sucesso."
                 )
@@ -1209,6 +1296,7 @@ def main() -> None:
         api.delete_workflow,
         api.replicate_workflow,
         api.run_workflows,
+        api.review_batch,
         api.check_for_updates,
         api.save_release_preferences,
         api.prepare_update,

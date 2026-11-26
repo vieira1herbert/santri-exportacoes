@@ -1,5 +1,4 @@
 @import url("./core.css");
-@import url("./startup.css");
 @import url("./dashboard.css");
 @import url("./editor.css");
 @import url("./select.css");
@@ -11,3 +10,4 @@
 @import url("./releases.css");
 @import url("./platform.css");
 @import url("./responsive.css");
+@import url("./workspace.css");

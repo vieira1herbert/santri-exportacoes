@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
+from ..domain.streamlit_exports import STREAMLIT_ID, streamlit_root
 from ..scheduler import normalize_schedule
 from ..windows_driver import SantriAutomationError
 
@@ -26,12 +27,14 @@ class ExecutionRequestPlanner:
         "transfer_ncias": 2,
         "transferencias": 2,
         "estoque_disponivel": 3,
+        STREAMLIT_ID: 4,
     }
     TEMPORARY_FIELDS: ClassVar = (
         "destination",
         "filename_prefix",
         "date_range",
         "include_asset_consumption",
+        "streamlit_report",
     )
 
     def prepare(
@@ -54,7 +57,10 @@ class ExecutionRequestPlanner:
             )
         options = temporary_options if isinstance(temporary_options, dict) else {}
         if options:
-            self._validate_temporary_destination(catalog, company_key, options)
+            if all(item["id"] == STREAMLIT_ID for item in selected):
+                options = {**options, "destination": str(streamlit_root())}
+            else:
+                self._validate_temporary_destination(catalog, company_key, options)
             selected = tuple(
                 self._apply_temporary_options(item, options) for item in selected
             )

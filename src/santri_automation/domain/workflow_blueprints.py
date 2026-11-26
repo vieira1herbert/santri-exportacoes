@@ -48,6 +48,14 @@ def build_blueprint_registry() -> WorkflowBlueprintRegistry:
     return WorkflowBlueprintRegistry(
         [
             WorkflowBlueprint(
+                "dashboard_streamlit",
+                "Dashboard Streamlit",
+                "StreamlitExecutor",
+                4,
+                ("date_range",),
+                (StageDefinition("all", "Gerar e entregar quatro XLSX", 1, True),),
+            ),
+            WorkflowBlueprint(
                 "cadastro_produtos",
                 "Cadastro de Produtos",
                 "CadastroProdutosExecutor",

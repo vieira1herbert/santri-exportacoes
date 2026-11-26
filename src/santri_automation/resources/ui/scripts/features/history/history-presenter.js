@@ -4,6 +4,9 @@ export class HistoryPresenter {
   }
 
   row(entry) {
+    const inspect = entry.category === 'execution' && ['success','error','blocked'].includes(entry.status)
+      ? `<button class="btn btn-small inspect-history-result" type="button" data-execution-event="${this.html.escape(entry.id)}">Abrir resultado</button>`
+      : '';
     const details = entry.details && Object.keys(entry.details).length
       ? `<details class="history-details"><summary>Ver detalhes</summary><pre>${this.html.escape(JSON.stringify(entry.details, null, 2))}</pre></details>`
       : '';
@@ -14,7 +17,7 @@ export class HistoryPresenter {
       <td>${this.html.escape(this.action(entry.action))}</td>
       <td>${this.html.escape(entry.workflow_name || '—')}</td>
       <td><span class="history-status ${this.html.escape(entry.status)}">${this.html.escape(this.status(entry.status))}</span></td>
-      <td><span class="text-small">${this.html.escape(entry.message)}</span>${details}</td>
+      <td><span class="text-small">${this.html.escape(entry.message)}</span>${inspect}${details}</td>
     </tr>`;
   }
 

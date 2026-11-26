@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 from uuid import uuid4
 
 from .date_ranges import normalize_date_range
+from .domain.streamlit_exports import STREAMLIT_ID, streamlit_root
 from .scheduler import normalize_schedule
 from .security import FileIntegrityService, SecurityViolation
 
@@ -67,6 +68,8 @@ class ExportCatalog:
         self._merge_implemented_workflows(data, seed)
         for company in data.get("companies", {}).values():
             for workflow in company.get("workflows", []):
+                if workflow.get("id") == STREAMLIT_ID:
+                    workflow["destination"] = str(streamlit_root())
                 workflow.setdefault(
                     "lifecycle",
                     "production" if workflow.get("implemented") else "draft",

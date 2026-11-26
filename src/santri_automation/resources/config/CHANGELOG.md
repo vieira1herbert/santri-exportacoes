@@ -1,5 +1,15 @@
 # Notas das versões
 
+## 3.0.0 — Interface e operação
+
+- Menu lateral recolhível e identidade visual da empresa ativa. O seletor de tema fica em Configurações.
+- Revisão da sequência e dos destinos dos lotes antes da execução, com detalhes dos resultados na Central de exportações e no Histórico.
+- Tela de abertura com a marca SH ao fundo, estados de conexão, configuração e ambiente, e barra de progresso que chega a 100% somente quando o painel abre sem pendências.
+- Novo fluxo local para SOL e HORUS: gera Compras, Estoque Hoje, Média de Vendas e Produtos em XLSX, sem publicar o dashboard.
+- Período de Compras configurável; no modo automático, começa no último dia 1º de maio e termina no dia da execução.
+- Parâmetros específicos de cada fluxo ficam reunidos em uma aba própria no editor, incluindo o período de Compras e os filtros de Estoque Disponível.
+- A linha do Dashboard Streamlit expande uma lista recolhida por padrão para executar cada uma das quatro planilhas separadamente.
+
 ## 2.3.5 — Dependências seguras
 
 - Pillow atualizado para 13.0.0 para eliminar os avisos de segurança apontados pelo CI.

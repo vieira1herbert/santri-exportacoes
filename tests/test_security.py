@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import build_app
 from santri_automation import __version__
@@ -167,6 +168,37 @@ class SecurityV14Test(unittest.TestCase):
             status = service.status(catalog, True)
             self.assertTrue(status["ready"])
             self.assertFalse(status["release"]["signed"])
+
+    def test_missing_release_manifest_is_informative_but_mismatch_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            catalog = root / "catalog.json"
+            catalog.write_text("{}", encoding="utf-8")
+            executable = root / "santri.exe"
+            executable.write_bytes(b"local build")
+            integrity = FileIntegrityService(root)
+            integrity.seal_file(catalog)
+            service = WindowsSecurityService(root, integrity)
+            with (
+                patch("santri_automation.security.sys.frozen", True, create=True),
+                patch("santri_automation.security.sys.executable", str(executable)),
+            ):
+                status = service.status(catalog, True)
+                self.assertTrue(status["ready"])
+                self.assertFalse(status["release"]["verified"])
+                self.assertEqual("missing", status["release"]["manifest_status"])
+                self.assertFalse(service.status(catalog, False)["ready"])
+                manifest = root / "santri-exportacoes-release.json"
+                manifest.write_text("inválido", encoding="utf-8")
+                status = service.status(catalog, True)
+                self.assertFalse(status["ready"])
+                self.assertEqual("invalid", status["release"]["manifest_status"])
+                manifest.write_text(
+                    json.dumps({"executable": {"sha256": "0" * 64}}), encoding="utf-8"
+                )
+                status = service.status(catalog, True)
+                self.assertFalse(status["ready"])
+                self.assertEqual("mismatch", status["release"]["manifest_status"])
 
 
 if __name__ == "__main__":

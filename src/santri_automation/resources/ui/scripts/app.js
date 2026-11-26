@@ -28,6 +28,13 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 15H6L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>'
   };
 
+  const streamlitSubreports = [
+    {folder: 'Pendencia', label: 'Pendência', output: 'Relação de Compras · Analítico'},
+    {folder: 'Estoque Hoje', label: 'Estoque Hoje', output: 'Valor do estoque analítico'},
+    {folder: 'MediaVendas', label: 'Média de Vendas', output: 'Sugestão de compra · Modelo 7'},
+    {folder: 'Produtos', label: 'Produtos', output: 'Relação de produtos · Analítico'}
+  ];
+
   const fallbackState = {
     settings: {startup_company: 'sol', downloads_folder: '%USERPROFILE%\\\\Downloads', existing_file_policy: 'block', timeout_minutes: 10, keep_activity_log: true, show_success_notification: true, start_with_windows: true, theme: 'light', history_retention_days: 365, artifact_retention_days: 90},
     companies: {
@@ -75,6 +82,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   let platformSimulation;
   let settingsSection = 'general';
   let notificationFilter = 'all';
+  let batchReviewing = false;
 
   const tabsRoot = dom.byId('company-tabs');
   const viewRoot = dom.byId('company-view');
@@ -93,28 +101,40 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   const confirmationTitle = dom.byId('confirmation-title');
   const confirmationMessage = dom.byId('confirmation-message');
   const confirmationContext = dom.byId('confirmation-context');
+  const confirmationReview = dom.byId('confirmation-review');
   const confirmationCancel = dom.byId('confirmation-cancel');
   const confirmationConfirm = dom.byId('confirmation-confirm');
   const startupSplash = dom.byId('startup-splash');
   const startupStatus = dom.byId('startup-status');
-  const startupPercent = dom.byId('startup-percent');
-  const startupProgress = dom.byId('startup-progress');
+  const startupStartedAt = performance.now();
   const appScrollRail = dom.byId('app-scroll-rail');
   const appScrollProgress = dom.byId('app-scroll-progress');
-  const startupStartedAt = performance.now();
 
   function wait(milliseconds) {
     return new Promise(resolve => setTimeout(resolve, milliseconds));
   }
 
-  function setStartupStage(message, percentage) {
-    startupStatus.textContent = message;
-    startupPercent.textContent = String(percentage);
-    startupProgress.style.width = `${percentage}%`;
+  function setStartupStep(step, state, label) {
+    const element = dom.byId(`startup-${step}`);
+    element.textContent = label;
+    element.dataset.state = state;
   }
 
   function applyAppearance(settings = {}) {
     appearance.apply(settings);
+  }
+
+  function updateStartupProgress(completed) {
+    const progress = dom.byId('startup-progress');
+    const total = progress.closest('.startup-status-panel').querySelectorAll('.startup-step').length;
+    setStartupPercent(Math.round(completed * 100 / total));
+  }
+
+  function setStartupPercent(percent) {
+    const progress = dom.byId('startup-progress');
+    progress.setAttribute('aria-valuenow', String(percent));
+    progress.style.setProperty('--startup-progress', String(percent / 100));
+    dom.byId('startup-percent').textContent = `${percent}%`;
   }
 
   function updateScrollIndicator() {
@@ -130,27 +150,47 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     appScrollRail.classList.toggle('is-idle', progress === 0);
   }
 
-  async function finishStartup(message, completionMessage = 'Tudo pronto. Vamos começar!') {
+  function finishStartup(message) {
     if (session.startupFinished) return;
     session.startupFinished = true;
-    setStartupStage(message, 94);
-    const remaining = Math.max(0, 2600 - (performance.now() - startupStartedAt));
-    await wait(remaining);
-    setStartupStage(completionMessage, 100);
-    await wait(420);
+    startupStatus.textContent = message;
     document.body.classList.remove('starting');
-    startupSplash.classList.add('is-leaving');
-    await wait(680);
     startupSplash.hidden = true;
     updateScrollIndicator();
+  }
+
+  async function holdStartup(animate = false) {
+    const remaining = 5000 - (performance.now() - startupStartedAt);
+    if (remaining <= 0) return;
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      await wait(remaining);
+      return;
+    }
+    const progress = dom.byId('startup-progress');
+    const initial = Number(progress.getAttribute('aria-valuenow'));
+    const started = performance.now();
+    let frame;
+    const advance = (now) => {
+      const fraction = Math.max(0, Math.min(1, (now - started) / remaining));
+      setStartupPercent(Math.floor(initial + (99 - initial) * fraction));
+      if (fraction < 1) frame = requestAnimationFrame(advance);
+    };
+    progress.classList.add('is-timed');
+    frame = requestAnimationFrame(advance);
+    await wait(remaining);
+    cancelAnimationFrame(frame);
   }
 
   function api() {
     return bridge.api;
   }
 
-  async function loadState() {
-    if (bridge.isReady()) session.data = await bridge.getState();
+  async function loadState(fetchState = () => bridge.getState()) {
+    if (bridge.isReady()) {
+      const state = await fetchState();
+      if (!state?.companies?.sol || !state.companies.horus) throw new Error('O agente retornou um catálogo incompleto.');
+      session.data = state;
+    }
     applyAppearance(session.data.settings);
     if (!session.initialized) {
       session.activeCompany = session.data.settings?.startup_company || 'sol';
@@ -169,31 +209,38 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     .register('about', renderAbout);
 
   function render() {
+    document.body.dataset.company = session.activeCompany;
+    const navigation = { dashboard: 'home', history: 'history', reliability: 'reliability', schedule: 'schedule', platform: 'platform', settings: 'settings', about: 'about' };
+    for (const [page, id] of Object.entries(navigation)) {
+      const button = dom.byId(`${id}-button`);
+      const active = session.activePage === page;
+      button.classList.toggle('top-nav-active', active);
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    dom.byId('app-page-title').textContent = ({dashboard:'Início', history:'Histórico', reliability:'Notificações', schedule:'Agenda', platform:'Plataforma', settings:'Configurações', about:'Sobre'})[session.activePage];
     updateTopbarStatus();
-    document.getElementById('home-button').classList.toggle('top-nav-active', session.activePage === 'dashboard');
-    document.getElementById('history-button').classList.toggle('top-nav-active', session.activePage === 'history');
-    document.getElementById('reliability-button').classList.toggle('top-nav-active', session.activePage === 'reliability');
-    document.getElementById('schedule-button').classList.toggle('top-nav-active', session.activePage === 'schedule');
-    document.getElementById('platform-button').classList.toggle('top-nav-active', session.activePage === 'platform');
-    document.getElementById('settings-button').classList.toggle('top-nav-active', session.activePage === 'settings');
-    document.getElementById('about-button').classList.toggle('top-nav-active', session.activePage === 'about');
+    dom.byId('workspace-company-switch').hidden = session.activePage !== 'dashboard';
     renderTabs();
     router.render(session.activePage);
     requestAnimationFrame(updateScrollIndicator);
   }
 
   function updateTopbarStatus() {
-    const status = document.getElementById('agent-status');
+    const status = dom.byId('agent-indicator');
     const health = session.data.application?.health;
     const ready = health?.ready === true;
-    status.textContent = session.agentUnavailable
+    const statusLabel = session.agentUnavailable
       ? 'Agente Windows indisponível'
       : ready ? 'Agente Windows pronto' : 'Ambiente requer atenção';
+    dom.byId('agent-status').textContent = statusLabel;
+    status.title = statusLabel;
     status.classList.toggle('warning', !ready);
     const notificationCount = document.getElementById('notification-count');
     const unread = Number(session.data.application?.unread_notifications || 0);
     notificationCount.textContent = String(unread);
     notificationCount.hidden = unread === 0;
+    dom.byId('reliability-button').setAttribute('aria-label', unread ? `Notificações (${unread} não lidas)` : 'Notificações');
   }
 
   function environmentHealthIssues(health) {
@@ -248,13 +295,9 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     }
     tabsRoot.innerHTML = Object.entries(session.data.companies).map(([key, company]) => {
       const safeKey = escapeHtml(key);
-      const logoKey = key === 'sol' ? 'sol' : 'horus';
       return `
-      <button class="btn company-tab company-tab-${safeKey} ${key === session.activeCompany ? 'is-selected' : ''}" type="button" role="tab" aria-label="${escapeHtml(company.name)}" aria-selected="${key === session.activeCompany}" data-company="${safeKey}" ${session.busy ? 'disabled' : ''}>
-        <span>
-          <img class="company-logo" src="./assets/logo-${logoKey}.${logoKey === 'sol' ? 'webp' : 'png'}" alt="${escapeHtml(company.name)}">
-          <small>${key === 'sol' ? 'Santri CD SIA · Empresa 9 - CD - DF' : 'Santri Brasília · Empresa 1 - BRASILIA'}</small>
-        </span>
+      <button class="btn company-tab company-tab-${safeKey} ${key === session.activeCompany ? 'is-selected' : ''}" type="button" aria-label="${escapeHtml(company.name)}" aria-pressed="${key === session.activeCompany}" data-company="${safeKey}" ${session.busy ? 'disabled' : ''}>
+        <span class="company-tab-label"><strong>${escapeHtml(key.toUpperCase())}</strong><small>${key === 'sol' ? 'Atacadista' : 'Distribuidora'}</small></span>
       </button>
     `;
     }).join('');
@@ -266,6 +309,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
         closeEditor();
         progressCard.classList.remove('visible');
         render();
+        tabsRoot.querySelector('.company-tab.is-selected')?.focus();
       });
     });
   }
@@ -288,91 +332,159 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       return;
     }
     const company = session.data.companies[session.activeCompany];
-    const workflows = company.workflows || [];
-    const active = workflows.length;
-    const implemented = workflows.filter(item => item.implemented).length;
-    const scheduled = workflows.find(item => item.enabled && item.implemented && normalizeSchedule(item.schedule).enabled);
-    const completedHistory = (session.data.history || []).filter(item => item.company === session.activeCompany && item.category === 'execution' && ['success', 'error'].includes(item.status));
+    const workflows = orderedWorkflows(company.workflows || []);
+    const scheduledIds = new Set(workflows.filter(item => item.enabled && item.implemented && normalizeSchedule(item.schedule).enabled).map(item => item.id));
+    const scheduled = (session.data.application?.scheduling?.queue || []).find(item =>
+      item.company === session.activeCompany && item.next_run && scheduledIds.has(item.workflow_id));
+    const completedHistory = (session.data.history || []).filter(item => item.company === session.activeCompany && item.category === 'execution' && ['success', 'error', 'blocked'].includes(item.status));
     const lastExecution = completedHistory[0];
-    const successfulHistory = completedHistory.filter(item => item.status === 'success').length;
-    const successRate = completedHistory.length ? Math.round(successfulHistory * 100 / completedHistory.length) : null;
-    const hasFailure = workflows.some(item => isFailureResult(item.last_result));
+    const latestByWorkflow = new Map();
+    const latestByOutput = new Map();
+    for (const entry of completedHistory) {
+      if (!latestByWorkflow.has(entry.workflow_id)) latestByWorkflow.set(entry.workflow_id, entry);
+      const key = JSON.stringify([entry.workflow_id, entry.details?.streamlit_report || '']);
+      if (!latestByOutput.has(key)) latestByOutput.set(key, entry);
+    }
+    const failure = [...latestByOutput.values()].find(entry => ['error', 'blocked'].includes(entry.status));
+    const hasFailure = Boolean(failure) || workflows.some(item => isFailureResult(item.last_result));
     const companyReady = session.data.application?.health?.companies?.[session.activeCompany]?.ready === true;
     const securityReady = session.data.application?.security?.ready === true;
     const operationReady = companyReady && securityReady && !hasFailure;
     const healthLabel = session.busy ? 'Executando agora' : operationReady ? 'Operação normal' : 'Requer atenção';
     const healthClass = session.busy ? 'running' : operationReady ? 'ok' : 'warn';
-    const lastExecutionFailed = lastExecution?.status === 'error';
+    const lastExecutionFailed = lastExecution && lastExecution.status !== 'success';
     viewRoot.innerHTML = `
       <section class="company-view company-view-${escapeHtml(session.activeCompany)}">
-        <div class="workspace-head">
-          <div class="workspace-title">
-            <span>Central de operações</span>
-            <h1>${escapeHtml(company.name)}</h1>
-            <span class="text-small text-muted">${escapeHtml(company.environment)} · Login ${escapeHtml(company.login)} · Empresa ${escapeHtml(company.unit)} · ambiente isolado</span>
-          </div>
-          <span class="health-badge ${healthClass}">${healthLabel}</span>
+        <div class="workspace-heading">
+          <h1>Central de exportações</h1>
+          <p>Execute e acompanhe os relatórios da empresa selecionada.</p>
         </div>
-
         ${environmentNoticeMarkup()}
 
-        <div class="viz-grid stats">
-          <div class="card viz-stat">
-            <span class="text-muted">Exportações cadastradas</span>
-            <span class="viz-stat-value">${active}</span>
-            <span class="text-small">${implemented} pronta(s) · ${Math.max(0, active - implemented)} em configuração</span>
+        <div class="workspace-summary">
+          <div class="workspace-company">
+            <strong>${escapeHtml(company.name)}</strong>
+            <small>${escapeHtml(company.environment)}, empresa ${escapeHtml(company.unit)}</small>
+            ${!session.busy && !operationReady
+              ? `<button type="button" id="workspace-attention" class="health-badge warn workspace-attention" title="Ver o que requer atenção">${healthLabel}${icons.arrow}</button>`
+              : `<span class="health-badge ${healthClass}">${healthLabel}</span>`}
           </div>
-          <div class="card viz-stat">
-            <span class="text-muted">Última execução</span>
-            <span class="viz-stat-value">${escapeHtml(lastExecution ? formatHistoryTime(lastExecution.timestamp) : '—')}</span>
-            <span class="status-line ${lastExecutionFailed ? 'warn' : ''} text-small">${escapeHtml(lastExecution ? `${actionLabel(lastExecution.action)} · ${lastExecution.status === 'success' ? 'Sucesso' : 'Falha'}` : 'Aguardando primeira execução')}</span>
-          </div>
-          <div class="card viz-stat">
-            <span class="text-muted">Próximo lote ${session.activeCompany === 'sol' ? 'SOL' : 'Horus'}</span>
-            <span class="viz-stat-value">${escapeHtml(scheduled ? formatSchedule(scheduled.schedule) : 'Desligado')}</span>
-            <span class="text-small">${workflows.length} automação(ões) cadastrada(s)</span>
-          </div>
-          <div class="card viz-stat">
-            <span class="text-muted">Taxa de sucesso</span>
-            <span class="viz-stat-value">${successRate === null ? '—' : `${successRate}%`}</span>
-            <span class="text-small">${completedHistory.length} execução(ões) auditada(s)</span>
-          </div>
+          <button id="workspace-open-agenda" type="button">
+            <small>Próximo agendamento</small><strong>${escapeHtml(scheduled ? schedulePresenter.dateTime(scheduled.next_run) : session.agentUnavailable ? 'Não consultado' : 'Sem agendamento')}</strong>
+            ${scheduled ? `<small>${escapeHtml(scheduled.workflow_name)}</small>` : ''}
+          </button>
+          <button id="workspace-last-execution" type="button" ${lastExecution ? '' : 'disabled'}>
+            <small>Último resultado</small>
+            <strong>${escapeHtml(lastExecution ? formatHistoryTime(lastExecution.timestamp) : 'Sem execução')}</strong>
+            <span class="status-line ${lastExecutionFailed ? 'warn' : ''} text-small">${escapeHtml(lastExecution ? `${lastExecution.workflow_name || actionLabel(lastExecution.action)} (${lastExecution.status === 'success' ? 'sucesso' : 'com atenção'})` : 'Nenhum resultado registrado')}</span>
+          </button>
         </div>
 
+        <div class="workspace-grid">
+        <section class="workspace-exports" aria-label="Exportações">
         <div class="section-head">
-          <h3>Exportações da ${session.activeCompany === 'sol' ? 'SOL' : 'Horus'}</h3>
+          <h3>Exportações da ${session.activeCompany === 'sol' ? 'SOL' : 'HORUS'}</h3>
           <div class="actions">
             <button class="btn" id="new-report" type="button" title="Cadastrar uma nova exportação nesta empresa" ${session.busy ? 'disabled' : ''}>${icons.plus} Nova exportação</button>
-            <button class="btn btn-primary" id="execute-batch" type="button" title="Executar Exportar, Redirecionar e Atualizar Base: Cadastro, Transferências e Estoque Disponível" ${session.busy ? 'disabled' : ''}>${icons.play} Executar Selecionadas</button>
+            <button class="btn btn-primary" id="execute-batch" type="button" disabled>${icons.play} Revisar lote</button>
           </div>
         </div>
 
         <div class="table-responsive">
           <table class="table" id="workflow-table">
             <thead>
-              <tr><th class="selection-column"><label class="workflow-selector workflow-selector-all" title="Selecionar ou desmarcar todas as exportações prontas"><input id="select-all-workflows" type="checkbox" ${session.busy ? 'disabled' : ''} aria-label="Selecionar todas as exportações prontas"><span class="workflow-selector-box" aria-hidden="true"></span></label></th><th>Exportação</th><th>Composição</th><th>Agendamento</th><th>Último resultado</th><th class="text-end">Ações</th></tr>
+              <tr><th class="selection-column"><label class="workflow-selector workflow-selector-all" title="Selecionar ou desmarcar todas as exportações prontas"><input id="select-all-workflows" type="checkbox" ${session.busy ? 'disabled' : ''} aria-label="Selecionar todas as exportações prontas"><span class="workflow-selector-box" aria-hidden="true"></span></label></th><th>Exportação</th><th>Composição</th><th>Último resultado</th><th class="text-end">Ações</th></tr>
             </thead>
             <tbody>
-              ${workflows.length ? workflows.map(workflowRow).join('') : '<tr><td colspan="6" class="empty">Nenhuma exportação cadastrada nesta empresa.</td></tr>'}
+              ${workflows.length ? workflows.map(item => workflowRow(item, latestByWorkflow.get(item.id))).join('') : '<tr><td colspan="5" class="empty">Nenhuma exportação cadastrada nesta empresa.</td></tr>'}
             </tbody>
           </table>
         </div>
         <div class="footer-note">
-          <span>Uma seleção representa um fluxo completo. As saídas internas não são executadas separadamente.</span>
+          <span>A execução em lote roda os fluxos completos.</span>
           <code>${escapeHtml(company.folder)}</code>
+        </div>
+        </section>
+        <aside class="workspace-desk" aria-label="Prioridades da operação">
+          ${failure ? `<section class="card workspace-issue">
+            <span class="health-badge warn">Requer atenção</span>
+            <h3>${escapeHtml(failure.workflow_name || 'Última execução com problema')}</h3>
+            <p>${escapeHtml(failure.message || 'Consulte o resultado registrado.')}</p>
+            <button id="workspace-review-failure" class="btn btn-small" type="button">Revisar falha</button>
+          </section>` : ''}
+          <section class="card workspace-batch">
+            <h3>Montar um lote</h3>
+            <p id="workspace-batch-hint" aria-live="polite">Marque as exportações que você quer executar.</p>
+            <ol id="workspace-batch-list" hidden></ol>
+            <button id="workspace-open-queue" class="btn btn-small" type="button">Abrir Plataforma</button>
+          </section>
+        </aside>
         </div>
       </section>
     `;
 
     document.getElementById('new-report')?.addEventListener('click', () => openEditor());
     document.getElementById('execute-batch')?.addEventListener('click', () => runSelected('all'));
+    dom.byId('workspace-open-agenda').addEventListener('click', () => dom.byId('schedule-button').click());
+    dom.byId('workspace-open-queue').addEventListener('click', () => dom.byId('platform-button').click());
+    dom.byId('workspace-last-execution').addEventListener('click', () => lastExecution && inspectExecution(lastExecution));
+    document.getElementById('workspace-review-failure')?.addEventListener('click', () => failure && inspectExecution(failure));
+    document.getElementById('workspace-attention')?.addEventListener('click', () => {
+      if (session.agentUnavailable) {
+        const retry = document.getElementById('retry-agent');
+        retry?.scrollIntoView({block: 'center'});
+        retry?.focus();
+      } else if (!companyReady || !securityReady) {
+        settingsSection = !companyReady ? 'environment' : 'security';
+        session.activePage = 'settings';
+        render();
+        const panel = document.querySelector(`[data-settings-panel="${settingsSection}"]`);
+        panel?.scrollIntoView({block: 'start'});
+        (panel?.querySelector('button') || document.querySelector(`[data-settings-section="${settingsSection}"]`))?.focus({preventScroll: true});
+      } else if (failure) {
+        inspectExecution(failure);
+      } else {
+        session.historyCompany = session.activeCompany;
+        session.historyCategory = 'execution';
+        session.historyStatus = 'all';
+        session.historySearch = '';
+        session.activePage = 'history';
+        render();
+        dom.byId('history-button').focus();
+      }
+    });
     document.getElementById('open-environment-diagnostic')?.addEventListener('click', runDetailedDiagnostic);
     document.getElementById('retry-agent')?.addEventListener('click', () => globalThis.location.reload());
     configureWorkflowSelection();
+    viewRoot.querySelectorAll('.streamlit-toggle').forEach(toggle => {
+      toggle.addEventListener('click', () => {
+        const branch = document.getElementById(toggle.getAttribute('aria-controls'));
+        branch.hidden = !branch.hidden;
+        toggle.setAttribute('aria-expanded', String(!branch.hidden));
+      });
+    });
+    viewRoot.querySelectorAll('.workflow-actions-toggle').forEach(button => {
+      const menu = document.getElementById(button.getAttribute('popovertarget'));
+      menu.addEventListener('beforetoggle', event => {
+        if (event.newState !== 'open') return;
+        const anchor = button.getBoundingClientRect();
+        const width = Math.min(190, innerWidth - 16);
+        menu.style.right = `${Math.max(8, Math.min(innerWidth - width - 8, innerWidth - anchor.right))}px`;
+        const above = innerHeight - anchor.bottom < 164 && anchor.top > 164;
+        menu.style.top = above ? 'auto' : `${anchor.bottom + 5}px`;
+        menu.style.bottom = above ? `${innerHeight - anchor.top + 5}px` : 'auto';
+      });
+    });
     viewRoot.querySelectorAll('.edit-report').forEach(button => button.addEventListener('click', () => openEditor(button.dataset.id)));
     viewRoot.querySelectorAll('.replicate-report').forEach(button => button.addEventListener('click', () => replicateWorkflow(button.dataset.id, button.dataset.name)));
     viewRoot.querySelectorAll('.delete-report').forEach(button => button.addEventListener('click', () => deleteWorkflow(button.dataset.id, button.dataset.name)));
     viewRoot.querySelectorAll('.run-one').forEach(button => button.addEventListener('click', () => run([button.dataset.id], button.dataset.action)));
+    viewRoot.querySelectorAll('.run-streamlit-report').forEach(button => button.addEventListener('click', () => run(
+      [button.dataset.id],
+      'export',
+      'manual',
+      {streamlit_report: button.dataset.streamlitReport}
+    )));
   }
 
   async function deleteWorkflow(id, name) {
@@ -486,6 +598,10 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     document.getElementById('history-category').addEventListener('change', event => { session.historyCategory = event.target.value; renderHistory(); });
     document.getElementById('history-status-filter').addEventListener('change', event => { session.historyStatus = event.target.value; renderHistory(); });
     document.getElementById('history-search').addEventListener('change', event => { session.historySearch = event.target.value; renderHistory(); });
+    viewRoot.querySelectorAll('.inspect-history-result').forEach(button => button.addEventListener('click', () => {
+      const entry = entries.find(item => item.id === button.dataset.executionEvent);
+      if (entry) inspectExecution(entry);
+    }));
   }
 
   async function exportHistory() {
@@ -537,7 +653,6 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       <section class="settings-view">
         <header class="settings-heading settings-hero">
           <div class="settings-hero-copy">
-            <span class="settings-eyebrow">Administração do aplicativo</span>
             <h2>Configurações gerais</h2>
             <p>Controle o ambiente local, a inicialização e as preferências corporativas do Santri Exportações.</p>
           </div>
@@ -608,6 +723,10 @@ import { CustomSelectService } from './shared/custom-select-service.js';
                   return `<article class="settings-company-status ${isSol ? 'sol' : 'horus'}">
                     <div class="settings-company-brand"><img src="./assets/logo-${isSol ? 'sol.webp' : 'horus.png'}" alt="${isSol ? 'SOL ATACADISTA' : 'HORUS DISTRIBUIDORA'}"><span class="history-status ${item.ready ? 'success' : 'error'}">${item.ready ? 'Disponível' : 'Verificar'}</span></div>
                     <div class="settings-company-metrics"><span><small>Atalho Santri</small><strong>${item.shortcut === true ? 'Localizado' : item.shortcut === null ? 'Tempo excedido' : 'Não encontrado'}</strong></span><span><small>Destinos</small><strong>${availableDestinations}/${destinations.length}</strong></span></div>
+                    ${item.ready ? '' : `<ul class="settings-company-issues">
+                      ${item.shortcut !== true ? `<li>Atalho não confirmado${item.shortcut_path ? `: <code>${escapeHtml(item.shortcut_path)}</code>` : ''}.</li>` : ''}
+                      ${destinations.filter(destination => destination.available !== true).map(destination => `<li><strong>${escapeHtml(destination.name)}</strong>: ${destination.available === null ? 'acesso não confirmado' : 'destino não encontrado'}${destination.path ? `<br><code>${escapeHtml(destination.path)}</code>` : ''}</li>`).join('')}
+                    </ul>`}
                   </article>`;
                 }).join('')}
               </div>
@@ -696,7 +815,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
                 <article><small>Armazenamento local</small><strong>${security.local_storage === 'restricted_acl' ? 'Acesso restrito' : 'Permissões padrão'}</strong><span>Usuário atual, SYSTEM e Administradores autorizados</span></article>
                 <article><small>Atualizadores</small><strong>${security.update_policy === 'restricted_path_and_name' ? 'Execução restrita' : 'Política não verificada'}</strong><span>Caminho e nomes autorizados, sem desvio de política</span></article>
                 <article><small>Identidade Windows</small><strong>${escapeHtml(security.identity?.domain ? security.identity.domain + '\\' + security.identity.user : security.identity?.user || 'Não identificada')}</strong><span>${escapeHtml(security.identity?.computer || '')} · ${security.elevated ? 'Processo elevado' : 'Privilégio padrão'}</span></article>
-                <article><small>Release instalada</small><strong>${security.release?.mode === 'development' ? 'Ambiente de desenvolvimento' : security.release?.signed ? 'Assinatura verificada' : 'Release sem assinatura'}</strong><span>${security.release?.verified ? 'Hash do executável conferido' : 'Manifesto não conferido'}</span></article>
+                <article><small>Release instalada</small><strong>${security.release?.mode === 'development' ? 'Ambiente de desenvolvimento' : security.release?.manifest_status === 'missing' ? 'Compilação local' : security.release?.signed ? 'Assinatura verificada' : 'Release sem assinatura'}</strong><span>${security.release?.manifest_status === 'missing' ? 'Manifesto ausente. Assinatura corporativa ainda não exigida.' : security.release?.manifest_status === 'mismatch' ? 'O hash do executável não confere com o manifesto.' : security.release?.manifest_status === 'invalid' ? 'Manifesto presente, mas não pôde ser verificado.' : security.release?.verified ? 'Verificação concluída' : 'Verificação indisponível'}</span></article>
               </div>
               <div class="settings-information">Estes controles são permanentes e não podem ser desativados pela interface do aplicativo.</div>
             </section>
@@ -1046,7 +1165,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   }
 
   function renderAbout() {
-    const version = escapeHtml(session.data.application?.version || '2.3.5');
+    const version = escapeHtml(session.data.application?.version || '3.0.0');
     viewRoot.innerHTML = `
       <section class="about-view">
         <div class="settings-heading">
@@ -1157,27 +1276,52 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     }
   }
 
-  function workflowRow(item) {
-    const statusClass = ['Validado', 'Concluído', 'Base atualizada'].includes(item.last_result) ? 'ok' : isFailureResult(item.last_result) || !item.implemented ? 'warn' : '';
+  function workflowRow(item, latest) {
+    const streamlit = item.id === 'dashboard_streamlit';
+    const optionsId = `workflow-actions-${escapeHtml(item.id)}`;
+    const statusClass = latest ? latest.status === 'success' ? 'ok' : 'warn' : '';
+    const statusLabel = latest ? ({success:'Concluído', error:'Falha', blocked:'Bloqueado'})[latest.status] : item.implemented ? 'Sem execução registrada' : 'Em configuração';
+    const lastReport = latest?.details?.streamlit_report;
+    const streamlitBranch = streamlit ? `
+      <tr id="streamlit-reports" class="streamlit-branch-row" hidden>
+        <td colspan="5">
+            <div class="streamlit-branch-list">
+              ${streamlitSubreports.map(report => `
+                <article class="streamlit-branch-item">
+                  <span><strong>${escapeHtml(report.label)}</strong><small>${escapeHtml(report.output)}</small></span>
+                  <button class="btn btn-small run-streamlit-report" type="button" data-id="${escapeHtml(item.id)}" data-streamlit-report="${escapeHtml(report.folder)}" ${session.busy ? 'disabled' : ''}>Executar</button>
+                </article>
+              `).join('')}
+            </div>
+        </td>
+      </tr>
+    ` : '';
+    const individualActions = !streamlit && item.implemented ? `
+        <div id="${optionsId}" class="workflow-actions-panel" popover role="group" aria-label="Etapas de ${escapeHtml(item.name)}">
+          <button class="btn btn-small run-one" type="button" autofocus data-action="export" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Exportar</button>
+          <button class="btn btn-small run-one" type="button" data-action="redirect" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Redirecionar</button>
+          <button class="btn btn-small run-one" type="button" data-action="update" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Atualizar base</button>
+        </div>
+    ` : '';
     return `
       <tr>
-        <td class="selection-cell"><label class="workflow-selector" title="${item.implemented ? `Incluir ${escapeHtml(item.name)} nas ações em lote` : 'Disponível quando a exportação estiver pronta'}"><input class="workflow-check" type="checkbox" value="${escapeHtml(item.id)}" ${item.enabled && item.implemented ? 'checked' : ''} ${!item.implemented || session.busy ? 'disabled' : ''} aria-label="Selecionar ${escapeHtml(item.name)}"><span class="workflow-selector-box" aria-hidden="true"></span></label></td>
-        <td><span class="report"><strong>${escapeHtml(item.name)}</strong><span class="text-small text-muted">${escapeHtml(item.description)}</span></span></td>
-        <td class="composition"><span class="text-small">${item.outputs.length} saída(s) obrigatória(s)</span><span class="composition-list">${item.outputs.map(output => `<span class="chip">${escapeHtml(output)}</span>`).join('')}</span></td>
-        <td>${escapeHtml(formatSchedule(item.schedule))}</td>
-        <td><span class="run-state ${statusClass}">${escapeHtml(item.last_result)}</span><br><span class="text-small text-muted">${escapeHtml(item.last_run)}</span></td>
+        <td class="selection-cell"><label class="workflow-selector" title="${item.implemented ? `Incluir ${escapeHtml(item.name)} nas ações em lote` : 'Disponível quando a exportação estiver pronta'}"><input class="workflow-check" type="checkbox" value="${escapeHtml(item.id)}" ${!item.enabled || !item.implemented || session.busy ? 'disabled' : ''} aria-label="Selecionar ${escapeHtml(item.name)}"><span class="workflow-selector-box" aria-hidden="true"></span></label></td>
+        <td><span class="report"><strong>${escapeHtml(item.name)}</strong><span class="text-small text-muted">${escapeHtml(item.description)}</span>${normalizeSchedule(item.schedule).enabled ? `<span class="text-small text-muted">${escapeHtml(formatSchedule(item.schedule))}</span>` : ''}</span></td>
+        <td class="composition">${streamlit
+          ? '<button class="btn btn-ghost btn-small streamlit-toggle" type="button" aria-expanded="false" aria-controls="streamlit-reports">4 exportações</button>'
+          : `<span class="text-small">${item.outputs.length} saída(s) obrigatória(s)</span><span class="composition-list">${item.outputs.map(output => `<span class="chip">${escapeHtml(output)}</span>`).join('')}</span>`}</td>
+        <td><span class="run-state ${statusClass}">${escapeHtml(lastReport ? `${statusLabel}: ${lastReport}` : statusLabel)}</span>${latest ? `<br><span class="text-small text-muted">${escapeHtml(schedulePresenter.dateTime(latest.timestamp))}</span>` : ''}</td>
         <td><span class="row-actions">
           <button class="btn btn-ghost btn-icon edit-report" type="button" data-id="${escapeHtml(item.id)}" title="Editar exportação" ${session.busy ? 'disabled' : ''}>${icons.pencil}</button>
           ${!item.implemented ? `<button class="btn btn-ghost btn-icon replicate-report" type="button" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" title="Replicar para ${session.activeCompany === 'sol' ? 'HORUS' : 'SOL'}" ${session.busy ? 'disabled' : ''}>${icons.copy}</button>` : ''}
           ${!item.implemented ? `<button class="btn btn-ghost btn-icon delete-report" type="button" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" title="Excluir exportação em construção" ${session.busy ? 'disabled' : ''}>${icons.trash}</button>` : ''}
           ${item.implemented ? `
             <button class="btn btn-primary btn-small run-one" type="button" data-action="all" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Executar tudo</button>
-            <button class="btn btn-small run-one" type="button" data-action="update" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Atualizar</button>
-            <button class="btn btn-small run-one" type="button" data-action="redirect" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Redirecionar</button>
-            <button class="btn btn-small run-one" type="button" data-action="export" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Exportar</button>
+            ${streamlit ? '' : `<button class="btn btn-ghost btn-icon workflow-actions-toggle" type="button" popovertarget="${optionsId}" aria-label="Etapas de ${escapeHtml(item.name)}" title="Etapas da exportação" ${session.busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></svg></button>`}
           ` : '<span class="draft-status">Em construção</span>'}
-        </span></td>
+        </span>${individualActions}</td>
       </tr>
+      ${streamlitBranch}
     `;
   }
 
@@ -1190,6 +1334,16 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       selectAll.checked = checkboxes.length > 0 && selected === checkboxes.length;
       selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
       selectAll.disabled = session.busy || checkboxes.length === 0;
+      const batch = dom.byId('execute-batch');
+      const list = dom.byId('workspace-batch-list');
+      const hint = dom.byId('workspace-batch-hint');
+      batch.disabled = session.busy || selected === 0;
+      hint.textContent = selected ? `${selected} ${selected === 1 ? 'exportação selecionada' : 'exportações selecionadas'}` : 'Marque as exportações que você quer executar.';
+      const ids = new Set(selectedIds());
+      list.hidden = selected === 0;
+      list.innerHTML = orderedWorkflows(session.data.companies[session.activeCompany]?.workflows || [])
+        .filter(workflow => ids.has(workflow.id))
+        .map(workflow => `<li>${escapeHtml(workflow.name)}</li>`).join('');
     };
     selectAll.addEventListener('change', () => {
       checkboxes.forEach(input => { input.checked = selectAll.checked; });
@@ -1202,18 +1356,66 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   function selectedIds() {
     return [...document.querySelectorAll('.workflow-check:checked')].map(input => input.value);
   }
+  function orderedWorkflows(workflows) {
+    const order = session.data.application?.workflow_sequence || {};
+    return [...workflows].sort((a, b) => (order[a.id] ?? 3) - (order[b.id] ?? 3));
+  }
 
-  function runSelected(action) {
+  async function runSelected(action) {
     const ids = selectedIds();
     if (!ids.length) {
       showToast('Seleção necessária', 'Selecione ao menos uma exportação pronta.', true);
       return;
     }
-    run(ids, action);
+    const company = session.activeCompany;
+    const button = dom.byId('execute-batch');
+    if (session.busy || button.disabled || batchReviewing) return;
+    batchReviewing = true;
+    button.disabled = true;
+    try {
+      if (!api()?.review_batch) throw new Error('O agente Windows não disponibilizou a revisão do lote.');
+      const review = await api().review_batch(company, ids);
+      if (session.activeCompany !== company || session.activePage !== 'dashboard') return;
+      const confirmed = await requestConfirmation({
+        title: 'Revisar execução do lote',
+        message: 'Confira a ordem de execução e os destinos configurados.',
+        context: review.company_name,
+        items: review.items.map(item => ({ label: item.name, lines: item.destinations.length ? item.destinations : ['Sem destino configurado'] })),
+        confirmLabel: 'Executar selecionadas'
+      });
+      if (confirmed && session.activeCompany === company && session.activePage === 'dashboard') await run(ids, action);
+    } catch (error) {
+      showToast('Não foi possível revisar o lote', String(error.message || error), true);
+    } finally {
+      batchReviewing = false;
+      if (button.isConnected) button.disabled = session.busy || !selectedIds().length;
+    }
+  }
+
+  function inspectExecution(entry) {
+    const details = entry.details || {};
+    const paths = Array.isArray(details.paths) ? details.paths.filter(path => typeof path === 'string') : [];
+    const canOpenMonitor = Boolean(session.data.application?.pending_checkpoint?.id &&
+      session.data.application.pending_checkpoint.id === details.execution_id &&
+      session.data.application.pending_checkpoint.company === entry.company);
+    return requestConfirmation({
+      title: entry.workflow_name || actionLabel(entry.action),
+      message: entry.message || 'Nenhuma descrição foi registrada.',
+      context: formatHistoryTime(entry.timestamp),
+      items: paths.map(path => ({ label: 'Arquivo registrado', lines: [path] })),
+      noticeOnly: !canOpenMonitor,
+      confirmLabel: canOpenMonitor ? 'Abrir monitoramento' : 'Fechar',
+      cancelLabel: 'Voltar'
+    }).then(openMonitor => {
+      if (!openMonitor || !canOpenMonitor) return;
+      settingsSection = 'monitoring';
+      session.activePage = 'settings';
+      render();
+    });
   }
 
   async function run(ids, action, source = 'manual', temporaryOptions = null) {
-    if (session.busy) return;
+    if (session.busy || session.agentUnavailable) return;
     session.busy = true;
     session.progressStep = 0;
     progressLog.textContent = '';
@@ -1355,6 +1557,40 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     }
   }
 
+  function loadReportConfigTab(item) {
+    const streamlit = item?.id === 'dashboard_streamlit';
+    const purchase = streamlit || isPurchaseWorkflow(item?.id, item?.name);
+    const stock = isStockWorkflow(item?.id, item?.name);
+    const transfer = isTransferWorkflow(item?.id, item?.name);
+    const hasParameters = purchase || stock || transfer;
+    const label = streamlit
+      ? 'Dashboard Streamlit'
+      : purchase
+      ? 'Compras'
+      : stock
+      ? 'Estoque Disponível'
+      : transfer
+      ? 'Transferências'
+      : 'Parâmetros';
+    const tab = document.getElementById('report-config-tab');
+    tab.textContent = label;
+    tab.setAttribute('aria-label', `Configuração de ${label}`);
+    document.getElementById('report-config-title').textContent = hasParameters
+      ? `Parâmetros · ${label}`
+      : 'Parâmetros do relatório';
+    document.getElementById('report-config-description').textContent = streamlit
+      ? 'Defina o período de análise usado na saída Pendencia.'
+      : purchase
+      ? 'Defina o período de cadastro usado na Relação de Compras.'
+      : stock
+      ? 'Configure os filtros aplicados ao relatório de Estoque Disponível.'
+      : transfer
+      ? 'Defina o período de análise da Relação de Transferências.'
+      : 'Preferências aplicadas somente a esta exportação.';
+    document.getElementById('report-config-empty').hidden = hasParameters;
+    return hasParameters;
+  }
+
   function collectStockFilter() {
     if (document.getElementById('stock-filter-editor').hidden) return null;
     return document.getElementById('stock-asset-consumption-mode').value === 'apply';
@@ -1393,7 +1629,11 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     const start = document.getElementById('date-range-start');
     const end = document.getElementById('date-range-end');
     if (mode !== 'custom') {
-      const automatic = mode === 'year_start_to_today'
+      const today = new Date();
+      const mayYear = today.getFullYear() - (today.getMonth() < 4 ? 1 : 0);
+      const automatic = mode === 'may_start_to_today'
+        ? { ...automaticYearDateRange(), start: `${mayYear}-05-01` }
+        : mode === 'year_start_to_today'
         ? automaticYearDateRange()
         : automaticTransferDateRange();
       start.value = automatic.start;
@@ -1407,14 +1647,17 @@ import { CustomSelectService } from './shared/custom-select-service.js';
 
   function loadDateRangeEditor(item) {
     const container = document.getElementById('report-date-editor');
-    const purchase = isPurchaseWorkflow(item?.id, item?.name);
+    const streamlit = item?.id === 'dashboard_streamlit';
+    const purchase = streamlit || isPurchaseWorkflow(item?.id, item?.name);
     const visible = isTransferWorkflow(item?.id, item?.name) || purchase;
     container.hidden = !visible;
     if (!visible) return;
-    document.getElementById('date-range-note').textContent = purchase
+    document.getElementById('date-range-note').textContent = streamlit
+      ? 'Define o período de análise usado na saída Pendencia do Dashboard Streamlit.'
+      : purchase
       ? 'Define o período de cadastro preenchido na Relação de Compras.'
       : 'Define as datas inicial e final preenchidas no relatório de Transferências.';
-    const defaultMode = purchase ? 'year_start_to_today' : 'previous_month_to_today';
+    const defaultMode = streamlit ? 'may_start_to_today' : purchase ? 'year_start_to_today' : 'previous_month_to_today';
     const configured = item?.date_range || {mode: defaultMode};
     const supportedMode = ['custom', defaultMode].includes(configured.mode)
       ? configured.mode
@@ -1460,12 +1703,14 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     document.getElementById('workflow-version-button').hidden = !item?.id;
     document.getElementById('workflow-version-list').hidden = true;
     document.getElementById('workflow-version-list').innerHTML = '';
+    const hasReportParameters = loadReportConfigTab(item);
     loadDateRangeEditor(item);
     loadStockFilterEditor(item);
     loadScheduleEditor(item?.schedule);
     document.getElementById('report-path').value = item?.path || '';
     document.getElementById('report-path').disabled = Boolean(item?.implemented);
     document.getElementById('destination-path').value = item?.destination || `${company.folder}\\{relatorio}\\{data}.xlsx`;
+    document.getElementById('destination-path').readOnly = item?.id === 'dashboard_streamlit';
     document.getElementById('destination-help').textContent = isStockWorkflow(item?.id, item?.name)
       ? 'Selecione a pasta do mês atual. A planilha será enviada para a subpasta PASTA LEITURA - Arquivo ODS para XLXS.'
       : 'Pasta utilizada para redirecionar os arquivos e atualizar a base.';
@@ -1479,7 +1724,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
       ? 'Estoque Disponível seleciona todas as empresas, gera Dados por empresa - modelo 2 e usa o destino mensal configurado.'
       : 'Esta exportação possui um fluxo Windows validado; caminho e nome permanecem protegidos.';
     lockedNote.classList.toggle('visible', Boolean(item?.implemented));
-    selectConfigTab('general');
+    selectConfigTab(hasReportParameters ? 'report' : 'general');
     updateFilenamePreview();
     editor.classList.add('open');
     editorOverlay.hidden = false;
@@ -1515,6 +1760,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   document.getElementById('workflow-version-button').addEventListener('click', loadWorkflowVersions);
   document.getElementById('report-name').addEventListener('input', event => {
     if (!document.getElementById('workflow-id').value) {
+      loadReportConfigTab({name: event.target.value});
       loadDateRangeEditor({name: event.target.value});
       loadStockFilterEditor({name: event.target.value});
     }
@@ -1533,6 +1779,10 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   function updateFilenamePreview() {
     const prefix = document.getElementById('filename-prefix').value.trim() || 'prefixo';
     const workflowId = document.getElementById('workflow-id').value;
+    if (workflowId === 'dashboard_streamlit') {
+      document.getElementById('filename-preview').textContent = 'Quatro arquivos XLSX, com nome do relatório e data da execução.';
+      return;
+    }
     const stockWorkflow = isStockWorkflow(workflowId, document.getElementById('report-name').value);
     const purchaseWorkflow = isPurchaseWorkflow(workflowId, document.getElementById('report-name').value);
     const original = workflowId === 'cadastro_produtos'
@@ -1657,12 +1907,16 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     confirmationMessage.textContent = options.message || '';
     confirmationContext.textContent = options.context || '';
     confirmationContext.hidden = !options.context;
+    const items = options.items || [];
+    confirmationReview.hidden = items.length === 0;
+    confirmationReview.innerHTML = items.map(item => `<li><strong>${escapeHtml(item.label)}</strong>${item.lines.map(line => `<span>${escapeHtml(line)}</span>`).join('')}</li>`).join('');
     confirmationConfirm.textContent = options.confirmLabel || 'Confirmar';
     confirmationCancel.textContent = options.cancelLabel || 'Cancelar';
+    confirmationCancel.hidden = Boolean(options.noticeOnly);
     confirmationConfirm.className = `btn ${options.tone === 'danger' ? 'btn-danger' : 'btn-primary'}`;
     confirmationModal.className = `confirmation-modal company-${session.activeCompany}${options.tone === 'danger' ? ' tone-danger' : ''}`;
     confirmationOverlay.hidden = false;
-    confirmationCancel.focus();
+    (options.noticeOnly ? confirmationConfirm : confirmationCancel).focus();
     return new Promise(resolve => { confirmationResolver = resolve; });
   }
 
@@ -1748,6 +2002,26 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     render();
   });
   globalThis.addEventListener('scroll', updateScrollIndicator, {passive: true});
+  const sidebarToggle = dom.byId('sidebar-toggle');
+  const setSidebarCollapsed = collapsed => {
+    document.body.classList.toggle('sidebar-collapsed', collapsed);
+    const label = collapsed ? 'Expandir menu' : 'Recolher menu';
+    sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    sidebarToggle.setAttribute('aria-label', label);
+    sidebarToggle.title = label;
+    sidebarToggle.querySelector('.app-nav-text').textContent = label;
+    requestAnimationFrame(updateScrollIndicator);
+  };
+  try {
+    setSidebarCollapsed(globalThis.localStorage.getItem('santri.sidebar.collapsed') === 'true');
+  } catch {
+    setSidebarCollapsed(false);
+  }
+  sidebarToggle.addEventListener('click', () => {
+    const collapsed = !document.body.classList.contains('sidebar-collapsed');
+    setSidebarCollapsed(collapsed);
+    try { globalThis.localStorage.setItem('santri.sidebar.collapsed', String(collapsed)); } catch { /* Keep the current window preference. */ }
+  });
   globalThis.addEventListener('resize', updateScrollIndicator);
   editor.addEventListener('scroll', updateScrollIndicator, {passive: true});
   new ResizeObserver(() => requestAnimationFrame(updateScrollIndicator)).observe(document.body);
@@ -1763,60 +2037,56 @@ import { CustomSelectService } from './shared/custom-select-service.js';
   }, 2000);
 
   async function initializeBridge() {
-    if (session.bridgeInitializing) return;
+    if (session.bridgeInitializing || session.startupFinished) return;
     session.bridgeInitializing = true;
-    setStartupStage('Iniciando o agente Windows...', 18);
-    for (let attempt = 0; attempt < 150; attempt += 1) {
-      if (bridge.isReady()) {
-        try {
-          setStartupStage('Agente Windows conectado', 46);
-          await wait(180);
-          setStartupStage('Carregando empresas e exportações...', 68);
-          await loadState();
-          setStartupStage('Validando configurações do ambiente...', 86);
-          const health = session.data.application?.health;
-          const environmentReady = health?.ready === true;
-          await finishStartup(
-            environmentReady ? 'SOL e HORUS prontas para operar' : 'Validação concluída',
-            environmentReady ? 'Tudo pronto. Vamos começar!' : 'Painel iniciado com pendências.'
-          );
-          if (!environmentReady) {
-            const issues = environmentHealthIssues(health);
-            showToast(
-              'Aplicativo iniciado com pendências',
-              issues.slice(0, 2).join(' · ') || 'Abra o diagnóstico para consultar os detalhes.',
-              true
-            );
+    let timeout;
+    try {
+      const deadline = performance.now() + 15000;
+      while (!bridge.isReady() && performance.now() < deadline) await wait(100);
+      if (!bridge.isReady()) throw new Error('O agente Windows não respondeu durante a inicialização.');
+      setStartupStep('agent', 'success', 'Conectado');
+      updateStartupProgress(1);
+      setStartupStep('config', 'active', 'Carregando');
+      setStartupStep('health', 'active', 'Verificando');
+      await loadState(() => Promise.race([
+        bridge.getState(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('O agente não concluiu a verificação do ambiente a tempo.')), Math.max(1, deadline - performance.now()));
+        })
+      ]));
+      const health = session.data.application?.health;
+      const environmentReady = health?.ready === true;
+      setStartupStep('config', 'success', 'Carregadas');
+      setStartupStep('health', environmentReady ? 'success' : 'warning', environmentReady ? 'Disponível' : 'Requer atenção');
+      if (!environmentReady) updateStartupProgress(2);
+      startupStatus.textContent = environmentReady ? 'SOL e HORUS prontas para operar' : 'Painel iniciado com pendências.';
+      await holdStartup(environmentReady);
+      if (environmentReady) setStartupPercent(100);
+      finishStartup(startupStatus.textContent);
+      if (session.data.application?.release?.automatic_check) {
+        setTimeout(async () => {
+          try {
+            releaseCheck = await api().check_for_updates(session.data.application.release.channel);
+            if (releaseCheck?.available) showToast('Atualização disponível', `A versão ${releaseCheck.latest_version} está disponível no canal configurado.`, false);
+          } catch (error) {
+            releaseCheck = {ok: false, error: String(error.message || error)};
           }
-          if (session.data.application?.release?.automatic_check) {
-            setTimeout(async () => {
-              try {
-                releaseCheck = await api().check_for_updates(session.data.application.release.channel);
-                if (releaseCheck?.available) showToast('Atualização disponível', `A versão ${releaseCheck.latest_version} está disponível no canal configurado.`, false);
-              } catch (error) {
-                releaseCheck = {ok: false, error: String(error.message || error)};
-              }
-            }, 1200);
-          }
-          session.bridgeInitializing = false;
-          return;
-        } catch (error) {
-          session.startupError = String(error.message || error);
-          setStartupStage('Aguardando resposta do agente Windows...', 36);
-          await wait(100);
-          continue;
-        }
+        }, 1200);
       }
-      if (attempt === 25) setStartupStage('Preparando os módulos de automação...', 28);
-      if (attempt === 60) setStartupStage('Finalizando a conexão local...', 34);
-      await wait(100);
+    } catch (error) {
+      session.agentUnavailable = true;
+      session.startupError = String(error.message || error);
+      setStartupStep('agent', 'warning', 'Sem resposta');
+      setStartupStep('config', 'warning', 'Não confirmadas');
+      setStartupStep('health', 'warning', 'Não confirmado');
+      render();
+      startupStatus.textContent = 'Painel aberto em modo de consulta.';
+      await holdStartup();
+      finishStartup(startupStatus.textContent);
+    } finally {
+      clearTimeout(timeout);
+      session.bridgeInitializing = false;
     }
-    session.bridgeInitializing = false;
-    session.agentUnavailable = true;
-    session.startupError ||= 'O agente Windows não respondeu durante a inicialização.';
-    render();
-    await finishStartup('Não foi possível conectar ao agente Windows', 'Painel aberto em modo de consulta.');
-    showToast('Agente Windows indisponível', session.startupError, true);
   }
   window.addEventListener('pywebviewready', initializeBridge);
   initializeBridge();

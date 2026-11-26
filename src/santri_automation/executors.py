@@ -3,9 +3,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
 from .date_ranges import resolve_date_range
+from .domain.streamlit_exports import (
+    STREAMLIT_REPORTS,
+    StreamlitReport,
+    streamlit_purchase_period,
+)
+from .services.streamlit_delivery import (
+    convert_streamlit_workbook,
+    deliver_streamlit_reports,
+)
 from .windows_driver import SantriAutomationError
 
 
@@ -20,6 +30,7 @@ class ExecutionContext:
     timeout_seconds: int
     date_range: dict[str, str] | None = None
     include_asset_consumption: bool = False
+    streamlit_report: str | None = None
     workflow_id: str = ""
     step_runner: (
         Callable[[str, Callable[[], tuple[Path, ...]]], tuple[Path, ...]] | None
@@ -313,6 +324,114 @@ class ComprasExecutor:
             callback(message)
 
 
+class StreamlitExecutor:
+    workflow_id = "dashboard_streamlit"
+
+    def execute(
+        self, action: str, driver: Any, context: ExecutionContext
+    ) -> tuple[Path, ...]:
+        if context.destination is None:
+            raise SantriAutomationError(
+                "Configure a pasta Estoques do Dashboard Streamlit."
+            )
+        if action == "export":
+            report = next(
+                (
+                    item
+                    for item in STREAMLIT_REPORTS
+                    if item.folder == context.streamlit_report
+                ),
+                None,
+            )
+            if report is None:
+                raise SantriAutomationError(
+                    "Selecione uma das quatro exportações do Dashboard Streamlit."
+                )
+            return context.run_step(
+                f"Exportar {report.folder} do Dashboard Streamlit",
+                lambda: self._export_reports(driver, context, (report,)),
+            )
+        if action != "all":
+            raise SantriAutomationError(
+                "O Dashboard Streamlit permite executar tudo ou uma exportação individual."
+            )
+        return context.run_step(
+            "Gerar e entregar bases do Dashboard Streamlit",
+            lambda: self._export_reports(driver, context, STREAMLIT_REPORTS),
+        )
+
+    @staticmethod
+    def _export_reports(
+        driver: Any,
+        context: ExecutionContext,
+        reports: tuple[StreamlitReport, ...],
+    ) -> tuple[Path, ...]:
+        from datetime import date
+
+        run_date = date.today()
+        root = context.destination
+        for report in reports:
+            destination = report.output_path(root, context.company_key, run_date)
+            if not destination.parent.is_dir() or (
+                destination.exists() and not destination.is_file()
+            ):
+                raise SantriAutomationError(
+                    f"Destino ausente ou arquivo já existente: {destination}"
+                )
+        ods_root = Path.home() / "Desktop" / "ods"
+        ods_root.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="santri-streamlit-", dir=ods_root) as directory:
+            working = Path(directory)
+            common = {
+                "downloads_root": working,
+                "timeout_seconds": context.timeout_seconds,
+            }
+            sources: dict[str, Path] = {}
+            for report in reports:
+                if report.folder == "Pendencia":
+                    start, end = streamlit_purchase_period(context.date_range, run_date)
+                    (source,) = driver.export_compras(
+                        context.company_key, start, end, **common
+                    )
+                elif report.folder == "Estoque Hoje":
+                    (source,) = driver.export_estoque_disponivel(
+                        context.company_key,
+                        True,
+                        execution_date=run_date,
+                        streamlit_filters=True,
+                        **common,
+                    )
+                elif report.folder == "MediaVendas":
+                    source = driver.export_streamlit_sales_average(
+                        context.company_key,
+                        working / "media.ods",
+                        context.timeout_seconds,
+                    )
+                elif report.folder == "Produtos":
+                    (source,) = driver.export(
+                        context.company_key,
+                        ("completo",),
+                        execution_date=run_date,
+                        **common,
+                    )
+                else:
+                    raise SantriAutomationError(
+                        f"Relatório Streamlit não reconhecido: {report.folder}."
+                    )
+                sources[report.folder] = source
+            return deliver_streamlit_reports(
+                sources,
+                root,
+                context.company_key,
+                run_date,
+                lambda source, destination: convert_streamlit_workbook(
+                    source, destination, getattr(driver, "log", print)
+                ),
+                report_folders=tuple(report.folder for report in reports),
+                replace=True,
+            )
+
+
 class ExecutorRegistry:
     def __init__(self, executors: list[WorkflowExecutor]) -> None:
         self._executors = {executor.workflow_id: executor for executor in executors}
@@ -333,5 +452,6 @@ def build_default_registry() -> ExecutorRegistry:
             ComprasExecutor(),
             TransferenciasExecutor(),
             EstoqueDisponivelExecutor(),
+            StreamlitExecutor(),
         ]
     )

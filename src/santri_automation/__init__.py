@@ -5,7 +5,7 @@ from .workflow import (
     build_redirect_plan,
 )
 
-__version__ = "2.3.5"
+__version__ = "3.0.0"
 
 __all__ = [
     "AutomationConfig",

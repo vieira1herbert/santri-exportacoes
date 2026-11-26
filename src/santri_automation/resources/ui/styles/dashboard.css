@@ -409,3 +409,48 @@
 }
 .workflow-selector:has(input:disabled) { cursor: not-allowed; opacity: .42; }
 .workflow-selector-all { width: 22px; height: 22px; }
+
+.table .streamlit-branch-row > td {
+  padding: 8px 12px 12px 54px;
+  background: var(--surface-subtle);
+}
+.btn.streamlit-toggle {
+  color: var(--info-text);
+  background: var(--surface-info);
+}
+.streamlit-toggle::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0 3px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  transition: transform .16s ease;
+}
+.streamlit-toggle[aria-expanded="true"]::after { transform: rotate(225deg); }
+.streamlit-branch-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+.streamlit-branch-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card-solid);
+}
+.streamlit-branch-item > span { display: grid; min-width: 0; gap: 3px; }
+.streamlit-branch-item strong,
+.streamlit-branch-item small { overflow-wrap: anywhere; }
+.streamlit-branch-item small { color: var(--muted-foreground); font-size: 10px; }
+@media (max-width: 760px) {
+  .streamlit-branch-list { grid-template-columns: minmax(0, 1fr); }
+}

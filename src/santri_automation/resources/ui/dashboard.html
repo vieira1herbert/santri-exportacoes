@@ -11,8 +11,7 @@
 </head>
 <body class="starting">
   <div id="startup-splash" class="startup-splash" role="status" aria-live="polite">
-    <div class="startup-grid" aria-hidden="true"></div>
-    <div class="startup-glow" aria-hidden="true"></div>
+    <div class="startup-watermark" aria-hidden="true"></div>
     <section class="startup-panel" aria-label="Inicialização do Santri Exportações">
       <div class="startup-intro">
         <div class="startup-brand-row">
@@ -23,25 +22,28 @@
           </div>
         </div>
         <div class="startup-message">
-          <h1 class="startup-title">Santri Exportações<br><span>Central de automação</span></h1>
-          <p class="startup-copy">Exportações automatizadas para apoiar as rotinas de análise da SOL e da HORUS.</p>
+          <h1 class="startup-title">Santri Exportações</h1>
+          <p class="startup-copy">Central de automação de relatórios</p>
+        </div>
+        <div class="startup-companies" aria-label="Empresas atendidas">
+          <span class="startup-company sol"><img src="./assets/logo-sol.webp" alt="SOL Atacadista"></span>
+          <span class="startup-company horus"><img src="./assets/logo-horus.png" alt="Horus Distribuidora"></span>
         </div>
         <div class="startup-signature">Idealizado e desenvolvido por Herbert Vieira</div>
       </div>
       <div class="startup-status-panel">
-        <div class="startup-status-head">
-          <span>Inicialização do sistema</span>
-          <span class="startup-live">Agente local</span>
+        <span class="startup-check-label">Inicialização</span>
+        <h2 id="startup-status">Preparando o ambiente</h2>
+        <div class="startup-progress">
+          <div class="startup-progress-heading"><span>Progresso da abertura</span><strong id="startup-percent" aria-hidden="true">0%</strong></div>
+          <div id="startup-progress" class="startup-progress-track" role="progressbar" aria-label="Progresso da abertura" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
         </div>
-        <div class="startup-loader">
-          <strong class="startup-percent"><span id="startup-percent">8</span><small>%</small></strong>
-          <span id="startup-status" class="startup-status-text">Inicializando aplicativo...</span>
-          <div class="startup-track"><div id="startup-progress" class="startup-progress"></div></div>
-        </div>
-        <div class="startup-companies" aria-label="Empresas configuradas">
-          <div class="startup-company sol">SOL Atacadista</div>
-          <div class="startup-company horus">Horus Distribuidora</div>
-        </div>
+        <ol class="startup-steps">
+          <li><span>Agente local</span><span id="startup-agent" class="startup-step" data-state="active">Conectando</span></li>
+          <li><span>Configurações</span><span id="startup-config" class="startup-step" data-state="pending">Aguardando</span></li>
+          <li><span>Ambiente e destinos</span><span id="startup-health" class="startup-step" data-state="pending">Aguardando</span></li>
+        </ol>
+        <small class="startup-check-note">As condições de execução são verificadas antes de cada exportação.</small>
       </div>
     </section>
   </div>
@@ -49,47 +51,55 @@
     <div id="app-scroll-progress" class="app-scroll-progress"></div>
   </div>
   <div id="santri-company-manager">
-    <div class="topbar">
+    <aside class="app-sidebar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
           <img src="./assets/sh-app-icon.png" alt="">
         </span>
-        <span class="brand-copy"><span>Santri Exportações</span><small>Central corporativa de automação · v<span id="app-version">2.3.5</span></small></span>
+        <span class="brand-copy"><span>Santri Exportações</span><small>Grupo SH</small></span>
       </div>
-      <div class="actions">
-        <span id="agent-status" class="agent">Validando ambiente...</span>
-        <button class="btn btn-ghost" type="button" id="home-button">
+      <button id="sidebar-toggle" class="btn btn-ghost sidebar-toggle" type="button" aria-controls="app-navigation" aria-expanded="true" title="Recolher menu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16m7-11-3 3 3 3"></path></svg>
+        <span class="app-nav-text">Recolher menu</span>
+      </button>
+      <nav id="app-navigation" class="app-navigation" aria-label="Navegação do aplicativo">
+        <div class="app-nav-group">
+        <span class="app-nav-label">Operação</span>
+        <button class="btn btn-ghost" type="button" id="home-button" title="Início" aria-label="Início">
           <svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"></path><path d="M5 10v10h14V10"></path><path d="M9 20v-6h6v6"></path></svg>
-          Início
+          <span class="app-nav-text">Início</span>
         </button>
-        <button class="btn btn-ghost" type="button" id="platform-button">
+        <button class="btn btn-ghost" type="button" id="platform-button" title="Plataforma" aria-label="Plataforma">
           <svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"></path></svg>
-          Plataforma
+          <span class="app-nav-text">Plataforma</span>
         </button>
-        <button class="btn btn-ghost" type="button" id="schedule-button">
+        <button class="btn btn-ghost" type="button" id="schedule-button" title="Agenda" aria-label="Agenda">
           <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M16 3v4M8 3v4M3 10h18"></path></svg>
-          Agenda
+          <span class="app-nav-text">Agenda</span>
         </button>
-        <button class="btn btn-ghost notification-button" type="button" id="reliability-button">
+        </div>
+        <div class="app-nav-group">
+        <span class="app-nav-label">Acompanhamento</span>
+        <button class="btn btn-ghost notification-button" type="button" id="reliability-button" title="Notificações" aria-label="Notificações">
           <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path><path d="M10 21h4"></path></svg>
-          Central <span id="notification-count" class="notification-count" hidden>0</span>
+          <span class="app-nav-text">Notificações</span><span id="notification-count" class="notification-count" hidden>0</span>
         </button>
-        <button class="btn btn-ghost" type="button" id="history-button">
+        <button class="btn btn-ghost" type="button" id="history-button" title="Histórico" aria-label="Histórico">
           <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l3 2"></path></svg>
-          Histórico geral
+          <span class="app-nav-text">Histórico</span>
         </button>
-        <button class="btn btn-ghost" type="button" id="settings-button">
+        <button class="btn btn-ghost" type="button" id="settings-button" title="Configurações" aria-label="Configurações">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"></path></svg>
-          Configurações
+          <span class="app-nav-text">Configurações</span>
         </button>
-        <button class="btn btn-ghost" type="button" id="about-button">
+        <button class="btn btn-ghost" type="button" id="about-button" title="Sobre" aria-label="Sobre">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M9.8 9a2.3 2.3 0 1 1 3.7 1.8c-.9.6-1.5 1-1.5 2.2"></path><path d="M12 17h.01"></path></svg>
-          Sobre
+          <span class="app-nav-text">Sobre</span>
         </button>
-      </div>
-    </div>
-
-    <div id="company-tabs" class="company-tabs" role="tablist" aria-label="Escolha da empresa"></div>
+        </div>
+      </nav>
+      <div class="app-sidebar-footer"><span class="agent" id="agent-indicator" role="status"><span id="agent-status">Conectando ao agente Windows</span></span></div>
+    </aside>
 
     <div id="editor-overlay" class="editor-overlay" hidden></div>
     <section id="editor-company" class="card editor" role="dialog" aria-modal="true" aria-label="Configuração de exportação">
@@ -99,6 +109,7 @@
         <button class="config-tab is-selected" type="button" data-config-tab="general">Geral</button>
         <button class="config-tab" type="button" data-config-tab="files">Arquivos</button>
         <button class="config-tab" type="button" data-config-tab="automation">Automação</button>
+        <button id="report-config-tab" class="config-tab" type="button" data-config-tab="report">Parâmetros</button>
       </div>
       <div id="config-general" class="editor-grid config-panel is-selected">
           <label class="form-label">Nome da exportação
@@ -116,44 +127,6 @@
             </div>
             <button id="workflow-version-button" class="btn" type="button">Ver histórico de versões</button>
             <div id="workflow-version-list" class="workflow-version-list" hidden></div>
-          </div>
-          <div id="report-date-editor" class="schedule-editor wide" hidden>
-            <div class="schedule-head">
-              <div>
-                <strong>Período do relatório</strong>
-                <div id="date-range-note" class="schedule-note">Define as datas inicial e final preenchidas no relatório.</div>
-              </div>
-              <label class="form-label">Modo
-                <select id="date-range-mode" class="form-select">
-                  <option value="previous_month_to_today">Automático · mês anterior até hoje</option>
-                  <option value="year_start_to_today">Automático · início do ano até hoje</option>
-                  <option value="custom">Personalizado</option>
-                </select>
-              </label>
-            </div>
-            <div class="date-range-fields">
-              <label class="form-label">Data inicial
-                <input id="date-range-start" class="form-control" type="date">
-              </label>
-              <label class="form-label">Data final
-                <input id="date-range-end" class="form-control" type="date">
-              </label>
-            </div>
-            <div id="date-range-summary" class="date-range-summary"></div>
-          </div>
-          <div id="stock-filter-editor" class="schedule-editor wide" hidden>
-            <div class="schedule-head">
-              <div>
-                <strong>Filtros do Estoque Disponível</strong>
-                <div class="schedule-note">Escolha se a automação deve alterar os campos Ativo imobilizado e Uso e consumo.</div>
-              </div>
-              <label class="form-label">Comportamento
-                <select id="stock-asset-consumption-mode" class="form-select">
-                  <option value="apply">Marcar ambos como Não</option>
-                  <option value="skip">Pular estes filtros</option>
-                </select>
-              </label>
-            </div>
           </div>
           <div class="schedule-editor wide">
             <div class="schedule-head">
@@ -215,6 +188,59 @@
             </div>
           </div>
       </div>
+      <div id="config-report" class="editor-grid config-panel">
+          <div class="schedule-editor wide">
+            <div class="schedule-head">
+              <div>
+                <strong id="report-config-title">Parâmetros do relatório</strong>
+                <div id="report-config-description" class="schedule-note">Preferências aplicadas somente a esta exportação.</div>
+              </div>
+            </div>
+          </div>
+          <div id="report-config-empty" class="schedule-editor wide" hidden>
+            <strong>Sem parâmetros adicionais</strong>
+            <div class="schedule-note">Este relatório segue os filtros homologados e não exige ajustes nesta aba.</div>
+          </div>
+          <div id="report-date-editor" class="schedule-editor wide" hidden>
+            <div class="schedule-head">
+              <div>
+                <strong>Período do relatório</strong>
+                <div id="date-range-note" class="schedule-note">Define as datas inicial e final preenchidas no relatório.</div>
+              </div>
+              <label class="form-label">Modo
+                <select id="date-range-mode" class="form-select">
+                  <option value="previous_month_to_today">Automático · mês anterior até hoje</option>
+                  <option value="year_start_to_today">Automático · início do ano até hoje</option>
+                  <option value="may_start_to_today">Automático · 1º de maio até hoje</option>
+                  <option value="custom">Personalizado</option>
+                </select>
+              </label>
+            </div>
+            <div class="date-range-fields">
+              <label class="form-label">Data inicial
+                <input id="date-range-start" class="form-control" type="date">
+              </label>
+              <label class="form-label">Data final
+                <input id="date-range-end" class="form-control" type="date">
+              </label>
+            </div>
+            <div id="date-range-summary" class="date-range-summary"></div>
+          </div>
+          <div id="stock-filter-editor" class="schedule-editor wide" hidden>
+            <div class="schedule-head">
+              <div>
+                <strong>Filtros do Estoque Disponível</strong>
+                <div class="schedule-note">Defina como tratar os filtros Ativo imobilizado e Uso e consumo durante a exportação.</div>
+              </div>
+              <label class="form-label">Comportamento
+                <select id="stock-asset-consumption-mode" class="form-select">
+                  <option value="apply">Marcar ambos como Não</option>
+                  <option value="skip">Pular estes filtros</option>
+                </select>
+              </label>
+            </div>
+          </div>
+      </div>
       <div id="config-files" class="editor-grid config-panel">
           <label class="form-label wide">Pasta de destino
             <input id="destination-path" class="form-control" value="">
@@ -242,6 +268,18 @@
       </div>
     </section>
 
+    <div class="app-main">
+      <header class="app-header">
+        <strong id="app-page-title">Início</strong>
+      </header>
+      <div class="app-content">
+        <section id="workspace-company-switch" class="workspace-switcher" aria-labelledby="workspace-switch-title" hidden>
+          <div>
+            <h2 id="workspace-switch-title">Empresa ativa</h2>
+            <p>Escolha qual operação você quer acompanhar.</p>
+          </div>
+          <div id="company-tabs" class="company-tabs" role="group" aria-labelledby="workspace-switch-title"></div>
+        </section>
     <section id="progress-company" class="card progress-card" aria-live="polite">
       <div class="run-summary">
         <span><strong id="progress-title">Executando</strong><br><span id="progress-detail" class="text-muted text-small">Abrindo o Santri...</span></span>
@@ -252,6 +290,8 @@
     </section>
 
     <main id="company-view"></main>
+      </div>
+    </div>
   </div>
   <div id="confirmation-overlay" class="confirmation-overlay" hidden>
     <section id="confirmation-modal" class="confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
@@ -265,6 +305,7 @@
           <h2 id="confirmation-title" class="confirmation-title">Confirmar ação</h2>
           <p id="confirmation-message" class="confirmation-message"></p>
           <div id="confirmation-context" class="confirmation-context" hidden></div>
+          <ol id="confirmation-review" class="confirmation-review" hidden></ol>
         </div>
       </div>
       <div class="confirmation-actions">

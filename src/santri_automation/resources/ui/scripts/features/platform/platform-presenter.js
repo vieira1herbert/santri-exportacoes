@@ -7,7 +7,7 @@ export class PlatformPresenter {
     const blueprints = new Map((data.blueprints || []).map(item => [item.workflow_id, item]));
     const workflows = Object.entries(companies).flatMap(([companyKey, company]) => (company.workflows || []).map(workflow => ({companyKey, company, workflow, blueprint: blueprints.get(workflow.id)})));
     return `<section class="platform-page">
-      <div class="page-title-row"><div><span class="page-eyebrow">PLATAFORMA CORPORATIVA · V2.0</span><h2>Central de automações</h2><p>Homologação, simulação, fila persistente e rastreabilidade dos fluxos.</p></div></div>
+      <div class="page-title-row"><div><h2>Central de automações</h2><p>Simule exportações e acompanhe a fila de execução.</p></div></div>
       <div class="platform-hero"><div><small>CATÁLOGO MODULAR</small><strong>Versão ${this.html.escape(String(data.catalog_version || 2))}</strong><span>${blueprints.size} executor(es) registrado(s) sem alterar os cliques homologados.</span></div><div class="platform-lifecycle"><span><b>${lifecycle.production || 0}</b>Produção</span><span><b>${lifecycle.homologation || 0}</b>Homologação</span><span><b>${lifecycle.draft || 0}</b>Construção</span></div></div>
       ${simulation ? this.simulation(simulation) : ''}
       <div class="platform-layout">

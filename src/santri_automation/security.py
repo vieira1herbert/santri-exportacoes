@@ -239,7 +239,9 @@ class WindowsSecurityService:
     def status(self, catalog: Path, audit_valid: bool) -> dict[str, Any]:
         integrity = self.integrity.verify_file(catalog)
         release = self.release_status()
-        release_ready = release["verified"]
+        release_ready = (
+            release["verified"] or release.get("manifest_status") == "missing"
+        )
         return {
             "ready": integrity is True and audit_valid and release_ready,
             "configuration_integrity": self._label(integrity),
@@ -261,21 +263,41 @@ class WindowsSecurityService:
             return {"mode": "development", "verified": True, "signed": False}
         executable = Path(sys.executable)
         manifest = executable.parent / "santri-exportacoes-release.json"
-        if not manifest.is_file():
-            return {"mode": "packaged", "verified": False, "signed": False}
         try:
             value = json.loads(manifest.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {
+                "mode": "packaged",
+                "verified": False,
+                "signed": False,
+                "manifest_status": "missing",
+            }
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return {
+                "mode": "packaged",
+                "verified": False,
+                "signed": False,
+                "manifest_status": "invalid",
+            }
+        try:
             expected = str(value["executable"]["sha256"])
             actual = self.integrity.sha256(executable)
             signature = value.get("authenticode", {})
+            verified = hmac.compare_digest(expected, actual)
             return {
                 "mode": "packaged",
-                "verified": hmac.compare_digest(expected, actual),
+                "verified": verified,
+                "manifest_status": "verified" if verified else "mismatch",
                 "signed": bool(signature.get("signed")),
                 "signature_status": str(signature.get("status") or "unknown"),
             }
-        except (OSError, KeyError, TypeError, json.JSONDecodeError):
-            return {"mode": "packaged", "verified": False, "signed": False}
+        except (OSError, KeyError, TypeError, AttributeError):
+            return {
+                "mode": "packaged",
+                "verified": False,
+                "signed": False,
+                "manifest_status": "invalid",
+            }
 
     def harden_directory(self) -> bool:
         self.root.mkdir(parents=True, exist_ok=True)

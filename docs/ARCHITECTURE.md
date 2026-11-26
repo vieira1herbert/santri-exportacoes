@@ -1,5 +1,7 @@
 # Arquitetura
 
+O módulo `domain/streamlit_exports.py` define os quatro arquivos XLSX e seus destinos relativos por empresa. Ele usa `date_ranges.py` para resolver o período padrão de Compras a partir do último 1º de maio, ou um intervalo personalizado. O `StreamlitExecutor` gera os ODS em uma subpasta temporária de `Desktop/ods`. O serviço `services/streamlit_delivery.py` chama o `Desktop/ShellConverter.ps1` com subpastas isoladas de origem e destino em `Desktop/ods` e `Desktop/xlsx`. Se o Windows impedir a execução do script, o serviço registra a ocorrência e converte diretamente pelo Excel sem alterar a política. O fluxo completo valida e substitui as quatro planilhas do dia; a execução individual valida e substitui somente a saída escolhida, sem criar backup recorrente nem publicar dados. A substituição é feita por arquivo, não de forma atômica para o lote inteiro. O script local não é incluído no repositório.
+
 ## Objetivo
 
 O Santri Exportações é uma aplicação Windows interna que automatiza relatórios do Santri ERP para SOL ATACADISTA e HORUS DISTRIBUIDORA. A arquitetura prioriza previsibilidade operacional, separação de responsabilidades, rastreabilidade e evolução segura.

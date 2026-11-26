@@ -317,7 +317,7 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             state = catalog.load()
             for company_key in ("sol", "horus"):
                 workflows = state["companies"][company_key]["workflows"]
-                self.assertEqual(4, len(workflows))
+                self.assertEqual(5, len(workflows))
                 cadastro = next(
                     item for item in workflows if item["id"] == "cadastro_produtos"
                 )
@@ -393,7 +393,11 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
                     "schedule": schedule,
                 },
             )
-            reloaded = catalog.load()["companies"]["sol"]["workflows"][0]
+            reloaded = next(
+                item
+                for item in catalog.load()["companies"]["sol"]["workflows"]
+                if item["id"] == "cadastro_produtos"
+            )
 
         self.assertEqual("Descrição alterada", saved["description"])
         self.assertEqual(schedule, reloaded["schedule"])
@@ -600,7 +604,9 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         self.assertIn('data-action="all"', dashboard)
         self.assertIn("Executar tudo", dashboard)
         self.assertIn('id="execute-batch"', dashboard)
-        self.assertIn("Executar Selecionadas", dashboard)
+        self.assertIn("Revisar lote", dashboard)
+        self.assertIn("Executar selecionadas", dashboard)
+        self.assertIn("review_batch(company, ids)", dashboard)
         self.assertIn("() => runSelected('all')", dashboard)
         for old_button in ("update-batch", "redirect-batch", "export-batch"):
             self.assertNotIn(old_button, dashboard)
@@ -773,6 +779,45 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         self.assertIn("function automaticTransferDateRange()", dashboard)
         self.assertIn("function automaticYearDateRange()", dashboard)
 
+    def test_report_parameters_have_a_dedicated_editor_tab(self) -> None:
+        dashboard = ui_source()
+        self.assertIn('id="report-config-tab"', dashboard)
+        self.assertIn('data-config-tab="report"', dashboard)
+        self.assertIn('id="config-report"', dashboard)
+        report_panel = dashboard.split('id="config-report"', 1)[1].split(
+            'id="config-files"', 1
+        )[0]
+        self.assertIn('id="report-date-editor"', report_panel)
+        self.assertIn('id="stock-filter-editor"', report_panel)
+        self.assertIn("function loadReportConfigTab(item)", dashboard)
+        self.assertIn(
+            "selectConfigTab(hasReportParameters ? 'report' : 'general')", dashboard
+        )
+        self.assertIn(
+            "Defina o período de cadastro usado na Relação de Compras.", dashboard
+        )
+        self.assertIn(
+            "Configure os filtros aplicados ao relatório de Estoque Disponível.",
+            dashboard,
+        )
+
+    def test_streamlit_has_four_collapsed_individual_exports(self) -> None:
+        dashboard = ui_source()
+        self.assertIn(
+            'id="streamlit-reports" class="streamlit-branch-row" hidden', dashboard
+        )
+        self.assertIn(
+            'aria-expanded="false" aria-controls="streamlit-reports"', dashboard
+        )
+        subreports = dashboard.split("const streamlitSubreports = [", 1)[1].split(
+            "];", 1
+        )[0]
+        self.assertEqual(4, subreports.count("folder: '"))
+        self.assertIn("run-streamlit-report", dashboard)
+        self.assertIn("data-streamlit-report=", dashboard)
+        self.assertIn("{streamlit_report: button.dataset.streamlitReport}", dashboard)
+        self.assertIn("branch.hidden = !branch.hidden", dashboard)
+
     def test_dashboard_excludes_drafts_from_next_schedule(self) -> None:
         dashboard = ui_source()
         self.assertIn(
@@ -847,9 +892,54 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         self.assertIn("Horus Distribuidora", dashboard)
         self.assertIn("Agente local", dashboard)
         self.assertIn("Central de automação", dashboard)
+        self.assertIn('id="startup-agent"', dashboard)
+        self.assertIn('id="startup-config"', dashboard)
+        self.assertIn('id="startup-health"', dashboard)
+        self.assertIn('id="startup-percent"', dashboard)
+        self.assertIn("updateStartupProgress(1)", dashboard)
+        self.assertIn("await holdStartup(environmentReady)", dashboard)
+        self.assertIn("if (environmentReady) setStartupPercent(100)", dashboard)
+        self.assertIn("if (!environmentReady) updateStartupProgress(2)", dashboard)
         self.assertNotIn("Gestão inteligente", dashboard)
         self.assertNotIn("startup-eyebrow::before", dashboard)
         self.assertNotIn("startup-ring", dashboard)
+
+    def test_v3_batch_review_uses_real_order_and_streamlit_destinations(self) -> None:
+        catalog_path = RESOURCES_ROOT / "config" / "export_catalog.json"
+        with tempfile.TemporaryDirectory() as temporary:
+            catalog = ExportCatalog(catalog_path, Path(temporary) / "catalog.json")
+            api = DashboardApi(catalog=catalog)
+            review = api.review_batch(
+                "horus",
+                ["dashboard_streamlit", "estoque_disponivel", "cadastro_produtos"],
+            )
+            self.assertEqual(
+                ["cadastro_produtos", "estoque_disponivel", "dashboard_streamlit"],
+                [item["id"] for item in review["items"]],
+            )
+            destinations = [Path(path) for path in review["items"][-1]["destinations"]]
+            self.assertEqual(
+                {"Pendencia", "Estoque Hoje", "MediaVendas", "Produtos"},
+                {path.parent.name for path in destinations},
+            )
+            self.assertTrue(
+                all(
+                    path.parent.parent.name == "HORUS" and path.suffix == ".xlsx"
+                    for path in destinations
+                )
+            )
+            self.assertFalse(catalog.load()["history"])
+
+    def test_v3_header_keeps_company_selector_and_moves_theme_to_settings(self) -> None:
+        dashboard = ui_source()
+        self.assertIn('id="company-tabs"', dashboard)
+        self.assertIn('id="setting-theme-toggle"', dashboard)
+        self.assertNotIn('id="app-theme-toggle"', dashboard)
+        self.assertNotIn('id="app-version"', dashboard)
+        self.assertIn('class="startup-watermark" aria-hidden="true"', dashboard)
+        self.assertNotIn("startup-bubble-drift", dashboard)
+        self.assertIn("5000 - (performance.now() - startupStartedAt)", dashboard)
+        self.assertIn('id="workspace-attention"', dashboard)
 
     def test_dashboard_cache_is_invalidated_between_builds(self) -> None:
         desktop = (SOURCE_ROOT / "santri_automation" / "desktop_app.py").read_text(
@@ -1684,6 +1774,9 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         class FakeMain:
             maximized = False
 
+            def is_enabled(self):
+                return True
+
             def is_minimized(self):
                 return False
 
@@ -1721,7 +1814,7 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
                 )
 
         self.assertEqual(
-            ["ready", "close", "closed", "maximize", "focus"],
+            ["ready", "close", "closed", "ready", "maximize", "focus"],
             events,
         )
 
@@ -1735,6 +1828,9 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
                 events.append("close")
 
         class FakeMain:
+            def is_enabled(self):
+                return True
+
             def is_minimized(self):
                 return False
 
@@ -1785,6 +1881,7 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
                 "ready",
                 "close",
                 "wait_close",
+                "ready",
                 "maximize",
                 "focus",
             ],
