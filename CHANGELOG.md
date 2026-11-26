@@ -7,7 +7,7 @@
 - A abertura exibe a marca SH ao fundo, as etapas de validação e a barra de progresso. A barra chega a 100% somente quando o painel abre sem pendências. Se o agente não responder a tempo, o painel abre em modo de consulta.
 - Adiciona o fluxo Dashboard Streamlit para SOL e HORUS, com quatro saídas XLSX locais e período de Compras configurável. Não atualiza nem publica o painel online.
 - A exportação de Média de Vendas confirma os cinco meses mais recentes oferecidos pelo Modelo 7 antes de abrir o salvamento.
-- O Dashboard Streamlit substitui os XLSX do mesmo dia sem gerar backup recorrente, somente após preparar e validar os quatro arquivos da empresa.
+- O Dashboard Streamlit substitui os XLSX do dia sem criar backup e remove as exportações anteriores dos relatórios executados somente depois de entregar todos os novos arquivos.
 - O editor de exportações passa a reunir períodos e filtros em uma aba própria para cada relatório, incluindo Compras e Estoque Disponível.
 - O Dashboard Streamlit pode ser expandido para executar somente Pendência, Estoque Hoje, Média de Vendas ou Produtos; a lista permanece recolhida por padrão.
 

@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -15,6 +15,7 @@ from santri_automation.executors import ExecutionContext, StreamlitExecutor
 from santri_automation.services.execution_planning import ExecutionRequestPlanner
 from santri_automation.services.streamlit_delivery import (
     ConverterPolicyError,
+    StreamlitCleanupError,
     convert_streamlit_workbook,
     deliver_streamlit_reports,
 )
@@ -168,10 +169,13 @@ class StreamlitExportTest(TestCase):
                 ods_root = home / "Desktop" / "ods"
                 ods_root.mkdir(parents=True)
                 destination_root = home / "Desktop" / "Estoques"
+                earlier = date.today() - timedelta(days=1)
+                previous_paths = {}
                 for candidate in STREAMLIT_REPORTS:
-                    candidate.output_path(
-                        destination_root, "sol", date.today()
-                    ).parent.mkdir(parents=True, exist_ok=True)
+                    previous = candidate.output_path(destination_root, "sol", earlier)
+                    previous.parent.mkdir(parents=True, exist_ok=True)
+                    previous.touch()
+                    previous_paths[candidate.folder] = previous
 
                 driver = Mock()
                 driver.export_compras.side_effect = lambda *_args, **kwargs: create_ods(
@@ -230,6 +234,9 @@ class StreamlitExportTest(TestCase):
                     ],
                 )
                 for candidate in STREAMLIT_REPORTS:
+                    self.assertEqual(
+                        candidate != report, previous_paths[candidate.folder].exists()
+                    )
                     if candidate.folder != report.folder:
                         self.assertFalse(
                             candidate.output_path(
@@ -253,3 +260,129 @@ class StreamlitExportTest(TestCase):
 
         self.assertEqual("Pendencia", request.workflows[0]["streamlit_report"])
         self.assertEqual(streamlit_root(), Path(request.workflows[0]["destination"]))
+
+
+class StreamlitReplacementTest(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.day = date(2026, 11, 26)
+        source = self.root / "input.ods"
+        source.touch()
+        self.sources = {report.folder: source for report in STREAMLIT_REPORTS}
+        self.previous = [
+            report.output_path(self.root, "sol", self.day - timedelta(days=1))
+            for report in STREAMLIT_REPORTS
+        ]
+        self.current = [
+            report.output_path(self.root, "sol", self.day)
+            for report in STREAMLIT_REPORTS
+        ]
+        for path in self.previous:
+            path.parent.mkdir(parents=True)
+            path.touch()
+
+    @staticmethod
+    def _convert(_source, path):
+        with ZipFile(path, "w") as workbook:
+            workbook.writestr("xl/workbook.xml", "<workbook/>")
+
+    def _deliver(self, convert=None):
+        return deliver_streamlit_reports(
+            self.sources,
+            self.root,
+            "sol",
+            self.day,
+            convert or self._convert,
+            replace=True,
+        )
+
+    def test_replacement_keeps_only_new_exports_and_preserves_other_files(self):
+        report = STREAMLIT_REPORTS[0]
+        folder = self.previous[0].parent
+        older = report.output_path(self.root, "sol", date(2026, 11, 1))
+        older.touch()
+        preserved = (
+            folder / "Controle.xlsx",
+            folder / f"{report.prefix} - 31-11-2026.xlsx",
+            report.output_path(self.root, "sol", date(2026, 11, 27)),
+            report.output_path(self.root, "horus", date(2026, 11, 25)),
+        )
+        for path in preserved:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        named_directory = report.output_path(self.root, "sol", date(2026, 10, 1))
+        named_directory.mkdir()
+
+        self.assertEqual(tuple(self.current), self._deliver())
+
+        self.assertTrue(all(path.is_file() for path in (*self.current, *preserved)))
+        self.assertTrue(all(not path.exists() for path in (*self.previous, older)))
+        self.assertTrue(named_directory.is_dir())
+
+    def test_invalid_conversion_does_not_remove_previous_exports(self):
+        def convert(source, path):
+            if path.name == self.current[-1].name:
+                with ZipFile(path, "w"):
+                    pass
+            else:
+                self._convert(source, path)
+
+        with self.assertRaisesRegex(ValueError, "Planilha XLSX inválida"):
+            self._deliver(convert)
+
+        self.assertTrue(all(path.is_file() for path in self.previous))
+        self.assertTrue(all(not path.exists() for path in self.current))
+
+    def test_failed_publish_does_not_remove_previous_exports(self):
+        replace_file = Path.replace
+
+        def replace(path, destination):
+            if destination == self.current[-1]:
+                raise PermissionError("Planilha em uso")
+            return replace_file(path, destination)
+
+        with (
+            patch.object(Path, "replace", new=replace),
+            self.assertRaises(PermissionError),
+        ):
+            self._deliver()
+
+        self.assertTrue(all(path.is_file() for path in self.previous))
+
+    def test_failed_cleanup_reports_the_problem_and_keeps_new_files(self):
+        unlink_file = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == self.previous[0].resolve():
+                raise PermissionError("Planilha antiga em uso")
+            return unlink_file(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "unlink", new=unlink),
+            self.assertRaisesRegex(StreamlitCleanupError, "Planilha antiga em uso"),
+        ):
+            self._deliver()
+
+        self.assertTrue(all(path.is_file() for path in self.current))
+        self.assertTrue(self.previous[0].is_file())
+
+    def test_cleanup_does_not_follow_a_redirected_report_folder(self):
+        other_company = STREAMLIT_REPORTS[0].output_path(
+            self.root, "horus", date(2026, 11, 25)
+        )
+        other_company.parent.mkdir(parents=True)
+        other_company.touch()
+        resolve_path = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == self.previous[0].parent:
+                return resolve_path(other_company.parent, *args, **kwargs)
+            return resolve_path(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "resolve", new=resolve),
+            self.assertRaisesRegex(StreamlitCleanupError, "aponta para outro local"),
+        ):
+            self._deliver()
+
+        self.assertTrue(other_company.is_file())

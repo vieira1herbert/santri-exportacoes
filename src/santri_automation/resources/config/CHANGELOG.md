@@ -9,6 +9,7 @@
 - Período de Compras configurável; no modo automático, começa no último dia 1º de maio e termina no dia da execução.
 - Parâmetros específicos de cada fluxo ficam reunidos em uma aba própria no editor, incluindo o período de Compras e os filtros de Estoque Disponível.
 - A linha do Dashboard Streamlit expande uma lista recolhida por padrão para executar cada uma das quatro planilhas separadamente.
+- Após entregar os novos XLSX, o Dashboard Streamlit remove as versões de dias anteriores dos relatórios executados, sem mexer em arquivos avulsos.
 
 ## 2.3.5 — Dependências seguras
 

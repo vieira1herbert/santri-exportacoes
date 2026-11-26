@@ -7,14 +7,46 @@ from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from shutil import copyfileobj
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from ..domain.streamlit_exports import STREAMLIT_REPORTS
+from ..domain.streamlit_exports import STREAMLIT_REPORTS, StreamlitReport
 
 
 class ConverterPolicyError(RuntimeError):
     """Windows refused to run the local PowerShell converter."""
+
+
+class StreamlitCleanupError(RuntimeError):
+    """The new workbooks were delivered, but old exports remain."""
+
+
+def _remove_previous_exports(
+    report: StreamlitReport, root: Path, folder: Path, run_date: date
+) -> None:
+    try:
+        directory = folder.resolve(strict=True)
+        if directory != root.resolve(strict=True) / folder.relative_to(root):
+            raise StreamlitCleanupError(
+                f"As novas planilhas foram entregues, mas a limpeza foi bloqueada: "
+                f"a pasta {folder} aponta para outro local."
+            )
+        for candidate in directory.iterdir():
+            exported_on = report.output_date(candidate.name)
+            if exported_on is None or exported_on >= run_date:
+                continue
+            try:
+                mode = candidate.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if S_ISREG(mode):
+                candidate.unlink(missing_ok=True)
+    except OSError as error:
+        raise StreamlitCleanupError(
+            f"As novas planilhas foram entregues, mas não foi possível limpar "
+            f"{folder}: {error}. Se uma planilha estiver aberta, feche-a e tente novamente."
+        ) from error
 
 
 def deliver_streamlit_reports(
@@ -27,17 +59,18 @@ def deliver_streamlit_reports(
     report_folders: tuple[str, ...] | None = None,
     replace: bool = False,
 ) -> tuple[Path, ...]:
-    """Validate and deliver selected daily workbooks to the local dashboard."""
+    """Deliver validated workbooks, pruning older exports only on replacement."""
     available = {report.folder for report in STREAMLIT_REPORTS}
     selected_folders = available if report_folders is None else set(report_folders)
     if not selected_folders or not selected_folders.issubset(available):
         raise ValueError("A seleção de relatórios do Dashboard Streamlit é inválida.")
     if set(sources) != selected_folders:
         raise ValueError("As planilhas não correspondem aos relatórios selecionados.")
+    reports = [
+        report for report in STREAMLIT_REPORTS if report.folder in selected_folders
+    ]
     destinations = {
-        report.folder: report.output_path(root, company, run_date)
-        for report in STREAMLIT_REPORTS
-        if report.folder in selected_folders
+        report.folder: report.output_path(root, company, run_date) for report in reports
     }
     for folder, destination in destinations.items():
         if not sources[folder].is_file():
@@ -73,6 +106,10 @@ def deliver_streamlit_reports(
                     prepared[destination] = candidate
                 for destination, candidate in prepared.items():
                     candidate.replace(destination)
+            for report in reports:
+                _remove_previous_exports(
+                    report, root, destinations[report.folder].parent, run_date
+                )
             return tuple(destinations.values())
         try:
             for folder, destination in destinations.items():

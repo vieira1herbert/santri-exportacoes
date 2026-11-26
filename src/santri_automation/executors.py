@@ -13,6 +13,7 @@ from .domain.streamlit_exports import (
     streamlit_purchase_period,
 )
 from .services.streamlit_delivery import (
+    StreamlitCleanupError,
     convert_streamlit_workbook,
     deliver_streamlit_reports,
 )
@@ -419,17 +420,20 @@ class StreamlitExecutor:
                         f"Relatório Streamlit não reconhecido: {report.folder}."
                     )
                 sources[report.folder] = source
-            return deliver_streamlit_reports(
-                sources,
-                root,
-                context.company_key,
-                run_date,
-                lambda source, destination: convert_streamlit_workbook(
-                    source, destination, getattr(driver, "log", print)
-                ),
-                report_folders=tuple(report.folder for report in reports),
-                replace=True,
-            )
+            try:
+                return deliver_streamlit_reports(
+                    sources,
+                    root,
+                    context.company_key,
+                    run_date,
+                    lambda source, destination: convert_streamlit_workbook(
+                        source, destination, getattr(driver, "log", print)
+                    ),
+                    report_folders=tuple(report.folder for report in reports),
+                    replace=True,
+                )
+            except StreamlitCleanupError as error:
+                raise SantriAutomationError(str(error)) from error
 
 
 class ExecutorRegistry:
