@@ -14,7 +14,6 @@ from santri_automation.domain.streamlit_exports import (
 from santri_automation.executors import ExecutionContext, StreamlitExecutor
 from santri_automation.services.execution_planning import ExecutionRequestPlanner
 from santri_automation.services.streamlit_delivery import (
-    ConverterPolicyError,
     StreamlitCleanupError,
     convert_streamlit_workbook,
     deliver_streamlit_reports,
@@ -47,29 +46,24 @@ class StreamlitExportTest(TestCase):
         for window in windows:
             window.set_focus.assert_called_once()
 
-    def test_policy_block_converts_with_excel_without_retrying_the_script(self):
+    def test_conversion_uses_excel_directly_without_external_script(self):
         module = "santri_automation.services.streamlit_delivery"
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "Desktop").mkdir()
             source = root / "input.ods"
+            source.touch()
             destination = root / "output.xlsx"
 
             def convert(_source, output):
-                output.write_bytes(b"workbook")
+                with ZipFile(output, "w") as archive:
+                    archive.writestr("xl/workbook.xml", "<workbook/>")
 
-            with (
-                patch(f"{module}.Path.home", return_value=root),
-                patch(
-                    f"{module}.convert_with_desktop_script",
-                    side_effect=ConverterPolicyError,
-                ) as script,
-                patch(f"{module}.convert_with_excel", side_effect=convert) as excel,
-            ):
+            with (patch(f"{module}.convert_with_excel", side_effect=convert) as excel,):
                 convert_streamlit_workbook(source, destination, Mock())
-            script.assert_called_once_with(source, destination)
             excel.assert_called_once()
-            self.assertEqual(b"workbook", destination.read_bytes())
+            with ZipFile(destination) as archive:
+                self.assertEqual(b"<workbook/>", archive.read("xl/workbook.xml"))
 
     def test_model_seven_confirms_the_five_most_recent_months(self):
         controls = []

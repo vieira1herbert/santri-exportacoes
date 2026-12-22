@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from argparse import ArgumentParser
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -12,10 +11,6 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from ..domain.streamlit_exports import STREAMLIT_REPORTS, StreamlitReport
-
-
-class ConverterPolicyError(RuntimeError):
-    """Windows refused to run the local PowerShell converter."""
 
 
 class StreamlitCleanupError(RuntimeError):
@@ -141,65 +136,26 @@ def convert_with_excel(source: Path, destination: Path) -> None:
         excel.Quit()
 
 
-def convert_with_desktop_script(source: Path, destination: Path) -> None:
-    desktop = Path.home() / "Desktop"
-    script = desktop / "ShellConverter.ps1"
-    if not script.is_file():
-        raise FileNotFoundError(script)
-    for directory in (desktop / "ods", desktop / "xlsx"):
-        directory.mkdir(exist_ok=True)
-    with (
-        TemporaryDirectory(prefix="santri-", dir=desktop / "ods") as ods,
-        TemporaryDirectory(prefix="santri-", dir=desktop / "xlsx") as xlsx,
-    ):
-        input_path = Path(ods) / destination.with_suffix(".ods").name
-        with source.open("rb") as original, input_path.open("xb") as copy:
-            copyfileobj(original, copy)
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-File",
-                str(script),
-                "-PastaOrigem",
-                ods,
-                "-PastaDestino",
-                xlsx,
-                "-NaoSobrescrever",
-            ],
-            input=b"\r\n",
-            capture_output=True,
-            timeout=600,
-            check=False,
-        )
-        converted = Path(xlsx) / destination.name
-        if result.returncode != 0 or not converted.is_file():
-            detail = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-            if "UnauthorizedAccess" in detail and script.name in detail:
-                raise ConverterPolicyError("O Windows bloqueou o ShellConverter.ps1.")
-            raise RuntimeError(
-                f"ShellConverter não gerou {destination.name}: {detail[-1600:]}"
-            )
-        with converted.open("rb") as workbook, destination.open("xb") as output:
-            copyfileobj(workbook, output)
-
-
 def convert_streamlit_workbook(
     source: Path, destination: Path, log: Callable[[str], None] = print
 ) -> None:
-    try:
-        convert_with_desktop_script(source, destination)
-    except ConverterPolicyError:
-        log(
-            "ShellConverter bloqueado pelo Windows; convertendo diretamente pelo Excel."
-        )
-        desktop_xlsx = Path.home() / "Desktop" / "xlsx"
-        desktop_xlsx.mkdir(exist_ok=True)
-        with TemporaryDirectory(prefix="santri-", dir=desktop_xlsx) as directory:
-            staging = Path(directory) / destination.name
-            convert_with_excel(source, staging)
-            with staging.open("rb") as workbook, destination.open("xb") as output:
-                copyfileobj(workbook, output)
+    """Convert through Excel directly, without invoking external scripts."""
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    if destination.exists():
+        raise FileExistsError(destination)
+    log(f"Convertendo pelo Excel: {source.name}")
+    with TemporaryDirectory(prefix="santri-converter-") as directory:
+        staging = Path(directory) / destination.name
+        convert_with_excel(source, staging)
+        with ZipFile(staging) as package:
+            if (
+                "xl/workbook.xml" not in package.namelist()
+                or package.testzip() is not None
+            ):
+                raise ValueError(f"Planilha XLSX inválida: {staging.name}")
+        with staging.open("rb") as workbook, destination.open("xb") as output:
+            copyfileobj(workbook, output)
 
 
 def main() -> None:
