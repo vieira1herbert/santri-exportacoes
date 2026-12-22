@@ -448,6 +448,8 @@
   background: var(--card-solid);
 }
 .streamlit-branch-item > span { display: grid; min-width: 0; gap: 3px; }
+.streamlit-branch-item { flex-direction: column; align-items: stretch; }
+.streamlit-stage-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .streamlit-branch-item strong,
 .streamlit-branch-item small { overflow-wrap: anywhere; }
 .streamlit-branch-item small { color: var(--muted-foreground); font-size: 10px; }

@@ -215,7 +215,26 @@ class StreamlitExportTest(TestCase):
                         side_effect=convert,
                     ),
                 ):
-                    paths = StreamlitExecutor().execute("export", driver, context)
+                    executor = StreamlitExecutor()
+                    raw = executor.execute("export", driver, context)
+                    self.assertEqual(".ods", raw[0].suffix)
+                    self.assertTrue(raw[0].is_file())
+                    self.assertFalse(
+                        report.output_path(
+                            destination_root, "sol", date.today()
+                        ).exists()
+                    )
+                    calls_after_export = list(driver.mock_calls)
+                    converted = executor.execute("update", driver, context)
+                    self.assertEqual(".xlsx", converted[0].suffix)
+                    self.assertTrue(converted[0].is_file())
+                    self.assertFalse(
+                        report.output_path(
+                            destination_root, "sol", date.today()
+                        ).exists()
+                    )
+                    paths = executor.execute("redirect", driver, context)
+                    self.assertEqual(calls_after_export, driver.mock_calls)
 
                 expected_path = report.output_path(
                     destination_root, "sol", date.today()

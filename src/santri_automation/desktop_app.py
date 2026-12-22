@@ -1041,9 +1041,15 @@ class DashboardApi:
                 )
 
             if len(selected) == 1 and selected[0].get("streamlit_report"):
+                operation = {
+                    "export": "exportada em ODS",
+                    "update": "convertida em XLSX",
+                    "redirect": "direcionada",
+                    "all": "gerada e entregue",
+                }[action]
                 message = (
                     f"Exportação individual “{selected[0]['streamlit_report']}” "
-                    "gerada com sucesso."
+                    f"{operation} com sucesso."
                 )
             elif action == "all":
                 message = (

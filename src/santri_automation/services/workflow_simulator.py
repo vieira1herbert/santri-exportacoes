@@ -46,7 +46,7 @@ class WorkflowSimulator:
         self._check(
             checks,
             "action",
-            action in self.ACTIONS and (workflow_id != STREAMLIT_ID or action == "all"),
+            action in self.ACTIONS,
             "Ação suportada",
             "Ação inválida",
         )

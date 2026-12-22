@@ -53,7 +53,11 @@ def build_blueprint_registry() -> WorkflowBlueprintRegistry:
                 "StreamlitExecutor",
                 4,
                 ("date_range",),
-                (StageDefinition("all", "Gerar e entregar quatro XLSX", 1, True),),
+                (
+                    StageDefinition("export", "Exportar ODS", 1),
+                    StageDefinition("update", "Converter XLSX", 2),
+                    StageDefinition("redirect", "Direcionar XLSX", 3, True),
+                ),
             ),
             WorkflowBlueprint(
                 "cadastro_produtos",

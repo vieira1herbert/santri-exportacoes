@@ -490,7 +490,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
     viewRoot.querySelectorAll('.run-one').forEach(button => button.addEventListener('click', () => run([button.dataset.id], button.dataset.action)));
     viewRoot.querySelectorAll('.run-streamlit-report').forEach(button => button.addEventListener('click', () => run(
       [button.dataset.id],
-      'export',
+      button.dataset.action,
       'manual',
       {streamlit_report: button.dataset.streamlitReport}
     )));
@@ -1390,18 +1390,21 @@ import { CustomSelectService } from './shared/custom-select-service.js';
               ${streamlitSubreports.map(report => `
                 <article class="streamlit-branch-item">
                   <span><strong>${escapeHtml(report.label)}</strong><small>${escapeHtml(report.output)}</small></span>
-                  <button class="btn btn-small run-streamlit-report" type="button" data-id="${escapeHtml(item.id)}" data-streamlit-report="${escapeHtml(report.folder)}" ${session.busy ? 'disabled' : ''}>Executar</button>
+                  <div class="streamlit-stage-actions">
+                    ${[['export','Exportar ODS'], ['update','Converter'], ['redirect','Direcionar'], ['all','Executar tudo']].map(([action,label]) => `<button class="btn btn-small run-streamlit-report ${action === 'all' ? 'btn-primary' : ''}" type="button" data-id="${escapeHtml(item.id)}" data-action="${action}" data-streamlit-report="${escapeHtml(report.folder)}" ${session.busy ? 'disabled' : ''}>${label}</button>`).join('')}
+                  </div>
                 </article>
               `).join('')}
             </div>
         </td>
       </tr>
     ` : '';
-    const individualActions = !streamlit && item.implemented ? `
+    const individualActions = item.implemented ? `
         <div id="${optionsId}" class="workflow-actions-panel" popover role="group" aria-label="Etapas de ${escapeHtml(item.name)}">
-          <button class="btn btn-small run-one" type="button" autofocus data-action="export" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Exportar</button>
+          <button class="btn btn-small run-one" type="button" autofocus data-action="export" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>${streamlit ? 'Exportar ODS' : 'Exportar'}</button>
+          ${streamlit ? `<button class="btn btn-small run-one" type="button" data-action="update" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Converter</button>` : ''}
           <button class="btn btn-small run-one" type="button" data-action="redirect" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Redirecionar</button>
-          <button class="btn btn-small run-one" type="button" data-action="update" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Atualizar base</button>
+          ${streamlit ? '' : `<button class="btn btn-small run-one" type="button" data-action="update" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Atualizar base</button>`}
         </div>
     ` : '';
     return `
@@ -1418,7 +1421,7 @@ import { CustomSelectService } from './shared/custom-select-service.js';
           ${!item.implemented ? `<button class="btn btn-ghost btn-icon delete-report" type="button" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" title="Excluir exportação em construção" ${session.busy ? 'disabled' : ''}>${icons.trash}</button>` : ''}
           ${item.implemented ? `
             <button class="btn btn-primary btn-small run-one" type="button" data-action="all" data-id="${escapeHtml(item.id)}" ${session.busy ? 'disabled' : ''}>Executar tudo</button>
-            ${streamlit ? '' : `<button class="btn btn-ghost btn-icon workflow-actions-toggle" type="button" popovertarget="${optionsId}" aria-label="Etapas de ${escapeHtml(item.name)}" title="Etapas da exportação" ${session.busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></svg></button>`}
+            <button class="btn btn-ghost btn-icon workflow-actions-toggle" type="button" popovertarget="${optionsId}" aria-label="Etapas de ${escapeHtml(item.name)}" title="Etapas da exportação" ${session.busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></svg></button>
           ` : '<span class="draft-status">Em construção</span>'}
         </span>${individualActions}</td>
       </tr>

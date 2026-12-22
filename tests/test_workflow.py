@@ -11,7 +11,7 @@ import zipfile
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1413,8 +1413,8 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             patch.object(
                 driver,
                 "_set_checkbox_state",
-                side_effect=lambda _relation, target, checked, name: checkbox_calls.append(
-                    (target, checked, name)
+                side_effect=lambda _relation, label, checked: checkbox_calls.append(
+                    (label, checked)
                 ),
             ),
             patch("santri_automation.windows_driver.time.sleep"),
@@ -1430,8 +1430,15 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
         self.assertEqual(date(2026, 1, 1), set_date.call_args_list[0].args[2])
         self.assertEqual(date(2026, 10, 7), set_date.call_args_list[1].args[2])
         self.assertEqual(
-            [True, False, True, True, False, False],
-            [checked for _target, checked, _name in checkbox_calls],
+            [
+                ("Aberto", True),
+                ("Cancelado", False),
+                ("Baixado", True),
+                ("Revenda", True),
+                ("Bonificação", False),
+                ("Uso e cons.", False),
+            ],
+            checkbox_calls,
         )
 
     def test_stock_filename_preserves_original_name(self) -> None:
@@ -1530,18 +1537,6 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             driver.TRANSFER_REPORT_MENU_PATHS["horus"][1],
         )
         self.assertEqual(
-            "Relatórios->$996->$1058",
-            driver.STOCK_REPORT_MENU_PATHS["sol"][0],
-        )
-        self.assertEqual(
-            "Relatórios->#8->#23",
-            driver.STOCK_REPORT_MENU_PATHS["sol"][1],
-        )
-        self.assertEqual(
-            "Relatórios->#8->#22",
-            driver.STOCK_REPORT_MENU_PATHS["horus"][1],
-        )
-        self.assertEqual(
             "Relatórios->Entradas->Compras->Compras",
             driver.PURCHASE_REPORT_MENU_PATHS[0],
         )
@@ -1553,13 +1548,49 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             "Relatórios->#8->#6->#0",
             driver.PURCHASE_REPORT_MENU_PATHS,
         )
-        stock_paths = " ".join(
-            path
-            for company_paths in driver.STOCK_REPORT_MENU_PATHS.values()
-            for path in company_paths
-        )
-        self.assertNotIn("$1057", stock_paths)
         self.assertNotIn("$803", " ".join(driver.REPORT_MENU_PATHS))
+
+    def test_stock_menu_does_not_select_icms_variant(self) -> None:
+        tax_item = Mock()
+        tax_item.text.return_value = "Valor do estoque - ICMS e ST"
+        stock_item = Mock()
+        stock_item.text.return_value = "&Valor do estoque\tCtrl+V"
+        main = Mock()
+        reports = Mock()
+        reports.text.return_value = "&Relatórios"
+        inventory = Mock()
+        inventory.text.return_value = "Estoque"
+        main.menu.return_value.items.return_value = [reports]
+        reports.sub_menu.return_value.items.return_value = [inventory]
+        leaves = inventory.sub_menu.return_value.items
+        leaves.return_value = [tax_item, stock_item]
+
+        driver = WindowsSantriDriver(self.config)
+        driver._select_exact_report_menu(main, driver.STOCK_REPORT_MENU_LABELS)
+        stock_item.select.assert_called_once_with()
+
+        leaves.return_value = [tax_item]
+        with self.assertRaisesRegex(SantriAutomationError, "menu exato"):
+            driver._select_exact_report_menu(main, driver.STOCK_REPORT_MENU_LABELS)
+        tax_item.select.assert_not_called()
+
+    def test_stock_menu_uses_verified_ids_when_captions_are_hidden(self) -> None:
+        main = Mock()
+        reports, inventory, stock = Mock(), Mock(), Mock()
+        main.menu.return_value.items.return_value = []
+        inventory.item_id.return_value = 1009
+        stock.item_id.return_value = 1071
+        path = main.menu.return_value.get_menu_path
+        path.return_value = [reports, inventory, stock]
+
+        WindowsSantriDriver._select_stock_report_menu(main)
+        path.assert_called_once_with("Relatórios->$1009->$1071")
+        stock.select.assert_called_once_with()
+
+        stock.item_id.return_value = 1072
+        with self.assertRaisesRegex(SantriAutomationError, "Valor do estoque"):
+            WindowsSantriDriver._select_stock_report_menu(main)
+        stock.select.assert_called_once_with()
 
     def test_report_menu_uses_compatible_fallback(self) -> None:
         calls = []
@@ -1656,6 +1687,73 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             ):
                 driver._finish_spreadsheet_export(None)
 
+    def test_product_report_reacquires_window_before_processing(self) -> None:
+        from pywinauto.controls.hwndwrapper import InvalidWindowHandle
+
+        driver = WindowsSantriDriver(self.config)
+        old, current, report = Mock(), Mock(), Mock()
+        company = self.config.companies["horus"]
+        with (
+            patch.object(driver, "_get_or_open_main", side_effect=[old, current]),
+            patch.object(
+                driver,
+                "_get_or_open_relation",
+                side_effect=[InvalidWindowHandle(123), report],
+            ) as open_report,
+            patch("santri_automation.windows_driver.time.sleep"),
+        ):
+            self.assertEqual(
+                (current, report), driver._open_product_report("horus", company)
+            )
+        self.assertEqual(
+            [old, current], [call.args[0] for call in open_report.call_args_list]
+        )
+
+    def test_product_filters_retry_after_late_save_notice(self) -> None:
+        driver = WindowsSantriDriver(self.config)
+        relation = Mock()
+        combo = Mock()
+        with (
+            patch.object(
+                driver, "_dismiss_spreadsheet_success", side_effect=[False, True, False]
+            ) as dismiss,
+            patch.object(
+                driver,
+                "_nearest_combo",
+                side_effect=[SantriAutomationError("Filtros ocultos"), combo],
+            ),
+            patch("santri_automation.windows_driver.time.sleep"),
+        ):
+            self.assertIs(driver._open_product_filters(relation), combo)
+        self.assertEqual(3, dismiss.call_count)
+        self.assertEqual(4, relation.click_input.call_count)
+
+    def test_spreadsheet_ready_check_handles_notice_after_file_creation(self) -> None:
+        driver = WindowsSantriDriver(self.config)
+        with (
+            patch.object(
+                driver,
+                "_dismiss_spreadsheet_success",
+                side_effect=[False, True, False, False],
+            ) as dismiss,
+            patch.object(driver, "_window_accepts_messages", return_value=True),
+            patch.object(driver, "_processing_indicator_visible", return_value=False),
+            patch(
+                "santri_automation.windows_driver.time.monotonic", side_effect=range(20)
+            ),
+            patch("santri_automation.windows_driver.time.sleep"),
+        ):
+            self.assertTrue(
+                driver._wait_until_window_ready(
+                    Mock(),
+                    20,
+                    stable_seconds=2,
+                    responsive_grace_seconds=4,
+                    dismiss_save_notice=True,
+                )
+            )
+        self.assertEqual(4, dismiss.call_count)
+
     def test_stock_filters_select_the_second_column(self) -> None:
         class Rectangle:
             def __init__(self, left, top, right, bottom):
@@ -1684,10 +1782,10 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
                 return self._rectangle
 
         controls = [
-            FakeControl("Ativo", 740, 329),
-            FakeControl("Ativo imobilizado", 872, 329),
-            FakeControl("Revenda", 740, 389),
-            FakeControl("Uso e consumo", 872, 389),
+            FakeControl("Ativo", 740, 230),
+            FakeControl("Ativo imobilizado", 872, 230),
+            FakeControl("Revenda", 740, 284),
+            FakeControl("Uso e consumo", 872, 284),
         ]
 
         class FakeRelation:
@@ -1724,7 +1822,8 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
 
         self.assertEqual(["-Command", "-"], command[-2:])
         self.assertIn("$env:SANTRI_SCRIPT_ROOT", source)
-        self.assertTrue(source.startswith("function global:pause {}"))
+        self.assertTrue(source.startswith("& {\nfunction global:pause {}"))
+        self.assertIn("\n}\n\nif (-not $?)", source)
         self.assertNotIn("ExecutionPolicy", " ".join(command))
 
     def test_update_script_preserves_network_context_in_noninteractive_session(
@@ -1822,6 +1921,35 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             ["ready", "close", "closed", "ready", "maximize", "focus"],
             events,
         )
+
+    def test_sales_exit_confirms_new_question_before_waiting_for_close(self) -> None:
+        driver = WindowsSantriDriver(self.config)
+        relation, main, spec, question = Mock(), Mock(), Mock(), Mock()
+        relation.handle = 123
+        relation.process_id.return_value = 456
+        question.handle = 789
+        question.descendants.return_value = [
+            Mock(
+                window_text=lambda: 'Existem valores informados na coluna "Pedir". Deseja realmente sair?'
+            )
+        ]
+        events = []
+        relation.post_message.side_effect = lambda *_: events.append("close requested")
+        spec.wait_not.side_effect = lambda *_, **__: events.append("closed")
+        with (
+            patch("santri_automation.windows_driver.Desktop") as desktop,
+            patch.object(driver, "_wait_until_window_ready", return_value=True),
+            patch.object(driver, "_ensure_main_maximized"),
+            patch.object(driver, "_sales_exit_questions", side_effect=[[], [question]]),
+            patch(
+                "santri_automation.windows_driver.keyboard.send_keys",
+                side_effect=lambda key: events.append(key),
+            ),
+        ):
+            desktop.return_value.window.return_value = spec
+            driver._return_to_main(relation, main, confirm_sales_exit=True)
+        self.assertEqual(["close requested", "s", "closed"], events)
+        relation.close.assert_not_called()
 
     def test_report_close_retries_after_santri_ignores_first_command(self) -> None:
         events = []

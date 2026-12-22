@@ -13,8 +13,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import ClassVar
 
-from pywinauto import Desktop, keyboard, mouse
-from pywinauto.controls.hwndwrapper import HwndWrapper
+from pywinauto import Desktop, keyboard, mouse, win32defines
+from pywinauto.controls.hwndwrapper import HwndWrapper, InvalidWindowHandle
 from pywinauto.timings import TimeoutError as PywinautoTimeoutError
 
 from .config import AutomationConfig, CompanyDefinition, ExportDefinition
@@ -77,18 +77,12 @@ class WindowsSantriDriver:
     TRANSFER_READING_FOLDER = "EXPORTACAO - Base de Transferencias"
     TRANSFER_SCRIPT = "ShellTransferencias.ps1"
     STOCK_REPORT_TITLE = "Relação de Valor do Estoque"
-    STOCK_REPORT_MENU_PATHS: ClassVar = {
-        "sol": (
-            "Relatórios->$996->$1058",
-            "Relatórios->#8->#23",
-        ),
-        "horus": (
-            "Relatórios->$996->$1058",
-            "Relatórios->#8->#22",
-        ),
-    }
-    STOCK_ASSET_TARGET = (872, 329)
-    STOCK_CONSUMPTION_TARGET = (872, 389)
+    STOCK_REPORT_MENU_LABELS = ("Relatórios", "Estoque", "Valor do estoque")
+    STOCK_REPORT_MENU_PATH = "Relatórios->$1009->$1071"
+    STOCK_ASSET_TARGET = (872, 230)
+    STOCK_CONSUMPTION_TARGET = (872, 284)
+    STOCK_COMBO_CLASSES = frozenset({"TComboBox", "TXComboBox"})
+    STOCK_WITH_PENDING_TRANSFERS = "Disponível + transferências pendentes"
     STOCK_SPREADSHEET_BUTTON = (70, 488)
     STOCK_PROCESS_YES = (497, 484)
     STOCK_RESULT_TAB = (235, 47)
@@ -102,12 +96,14 @@ class WindowsSantriDriver:
     PURCHASE_COMPANY_SEARCH = (658, 130)
     PURCHASE_START_DATE = (760, 181)
     PURCHASE_END_DATE = (905, 181)
-    PURCHASE_STATUS_OPEN = (990, 282)
-    PURCHASE_STATUS_CANCELED = (990, 306)
-    PURCHASE_STATUS_CLOSED = (990, 330)
-    PURCHASE_TYPE_RESALE = (1112, 282)
-    PURCHASE_TYPE_BONUS = (1112, 306)
-    PURCHASE_TYPE_CONSUMPTION = (1112, 330)
+    PURCHASE_CHECKBOX_FILTERS = (
+        ("Aberto", True),
+        ("Cancelado", False),
+        ("Baixado", True),
+        ("Revenda", True),
+        ("Bonificação", False),
+        ("Uso e cons.", False),
+    )
     PURCHASE_SPREADSHEET_BUTTON = (70, 428)
     PURCHASE_READING_FOLDER = "PASTA LEITURA - Arquivo ODS para XLXS"
     PURCHASE_SCRIPT = "ShellComprasImputadas.ps1"
@@ -134,8 +130,7 @@ class WindowsSantriDriver:
         selected = self._exports(export_keys)
         current_date = execution_date or date.today()
 
-        main = self._get_or_open_main(company_key, company)
-        relation = self._get_or_open_relation(main)
+        main, relation = self._open_product_report(company_key, company)
         created: list[Path] = []
 
         for export in selected:
@@ -386,9 +381,11 @@ class WindowsSantriDriver:
         )
         self._prepare_download_destination(destination, existing_file_policy)
         main = self._get_or_open_main(company_key, company)
-        relation = self._get_or_open_stock_relation(main, company_key)
+        relation = self._get_or_open_stock_relation(main)
         self.log("Selecionando todas as empresas do Estoque Disponível...")
-        self._configure_stock_relation(relation, include_asset_consumption)
+        self._configure_stock_relation(
+            relation, include_asset_consumption or streamlit_filters
+        )
         if streamlit_filters:
             self._apply_streamlit_stock_filters(relation)
         self.log("Processando Estoque Disponível no Santri...")
@@ -444,18 +441,21 @@ class WindowsSantriDriver:
                 "A opção de locais ignorados na reserva não foi localizada."
             )
         checkbox = matches[0]
-        if checkbox.get_check_state() != 1:
-            checkbox.click_input()
-        if checkbox.get_check_state() != 1:
-            raise SantriAutomationError(
-                "O Santri não confirmou a opção de locais ignorados na reserva."
-            )
-        stock_type = self._exact_report_control(
-            relation, "Disponível + transferências pendentes"
-        )
-        if stock_type.get_check_state() != 1:
-            stock_type.click_input()
-        if stock_type.get_check_state() != 1:
+        self._confirm_checkbox_state(checkbox, True, label)
+        option = self.STOCK_WITH_PENDING_TRANSFERS
+        combos = [
+            control
+            for control in relation.descendants()
+            if control.class_name() in self.STOCK_COMBO_CLASSES
+            and control.is_visible()
+            and control.is_enabled()
+            and option in control.item_texts()
+        ]
+        if len(combos) != 1:
+            raise SantriAutomationError("O seletor de situação do estoque não é único.")
+        stock_type = combos[0]
+        self._select_combo_text(stock_type, option)
+        if stock_type.selected_text().strip() != option:
             raise SantriAutomationError("O Santri não confirmou a situação do estoque.")
 
     def export_streamlit_sales_average(
@@ -500,7 +500,7 @@ class WindowsSantriDriver:
             confirm_sales_months=True,
         )
         self._validate_ods_file(destination)
-        self._return_to_main(relation, main)
+        self._return_to_main(relation, main, confirm_sales_exit=True)
         return destination
 
     def _confirm_streamlit_sales_processing(self, relation: HwndWrapper) -> None:
@@ -884,7 +884,13 @@ class WindowsSantriDriver:
     def _prepare_powershell_source(source: str) -> str:
         prepared = source.replace("$PSScriptRoot", "$env:SANTRI_SCRIPT_ROOT")
         prepared = prepared.replace("$PSCommandPath", "$env:SANTRI_SCRIPT_PATH")
-        return "function global:pause {}\n" + prepared + "\nif (-not $?) { exit 1 }\n"
+        # Windows PowerShell parses stdin in chunks. Keep try/catch/finally
+        # together even when the source places their clauses on separate lines.
+        return (
+            "& {\nfunction global:pause {}\n"
+            + prepared
+            + "\n}\n\nif (-not $?) { exit 1 }\n"
+        )
 
     def _clear_destination_folder(
         self,
@@ -1124,6 +1130,23 @@ class WindowsSantriDriver:
             time.sleep(0.12)
         keyboard.send_keys("{ENTER}")
 
+    def _open_product_report(
+        self, company_key: str, company: CompanyDefinition
+    ) -> tuple[HwndWrapper, HwndWrapper]:
+        for attempt in range(3):
+            try:
+                main = self._get_or_open_main(company_key, company)
+                return main, self._get_or_open_relation(main)
+            except InvalidWindowHandle as error:
+                if attempt == 2:
+                    raise SantriAutomationError(
+                        "A janela da Relação de Produtos foi recriada pelo Santri "
+                        "e não estabilizou após três tentativas."
+                    ) from error
+                self.log("Janela de Produtos mudou; localizando novamente no Santri...")
+                time.sleep(1)
+        raise AssertionError("Tentativas de abertura esgotadas.")
+
     def _get_or_open_relation(self, main: HwndWrapper) -> HwndWrapper:
         relation = self._find_relation(main)
         if relation is None:
@@ -1198,16 +1221,11 @@ class WindowsSantriDriver:
     def _get_or_open_stock_relation(
         self,
         main: HwndWrapper,
-        company_key: str,
     ) -> HwndWrapper:
         relation = self._find_stock_relation(main)
         if relation is None:
             self.log("Abrindo Relatórios > Estoque > Valor do estoque...")
-            self._select_report_menu(
-                main,
-                self.STOCK_REPORT_MENU_PATHS[company_key],
-                "Relatórios > Estoque > Valor do estoque",
-            )
+            self._select_stock_report_menu(main)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 relation = self._find_stock_relation(main)
@@ -1220,6 +1238,50 @@ class WindowsSantriDriver:
             )
         self._prepare_relation_window(main, relation)
         return relation
+
+    @classmethod
+    def _select_stock_report_menu(cls, main: HwndWrapper) -> None:
+        try:
+            cls._select_exact_report_menu(main, cls.STOCK_REPORT_MENU_LABELS)
+        except SantriAutomationError:
+            # Recent Santri builds draw submenu captions themselves; Win32
+            # exposes empty captions, but still exposes their command IDs.
+            try:
+                path = main.menu().get_menu_path(cls.STOCK_REPORT_MENU_PATH)
+                if len(path) != 3 or [item.item_id() for item in path[1:]] != [
+                    1009,
+                    1071,
+                ]:
+                    raise LookupError("Caminho do relatório incompleto.")
+                path[-1].select()
+            except (LookupError, ValueError, RuntimeError, OSError) as error:
+                raise SantriAutomationError(
+                    'Não foi possível localizar "Valor do estoque" no menu do Santri.'
+                ) from error
+
+    @staticmethod
+    def _select_exact_report_menu(main: HwndWrapper, labels: tuple[str, ...]) -> None:
+        path = " > ".join(labels)
+        try:
+            menu = main.menu()
+            for index, label in enumerate(labels):
+                matches = [
+                    item
+                    for item in (menu.items() if menu is not None else ())
+                    if item.text().split("\t", 1)[0].replace("&", "").strip().casefold()
+                    == label.casefold()
+                ]
+                if len(matches) != 1:
+                    raise LookupError(f'Rótulo ausente ou ambíguo: "{label}".')
+                item = matches[0]
+                if index == len(labels) - 1:
+                    item.select()
+                    return
+                menu = item.sub_menu()
+        except (LookupError, ValueError, RuntimeError, OSError) as error:
+            raise SantriAutomationError(
+                f'Não foi possível selecionar o menu exato "{path}": {error}'
+            ) from error
 
     @staticmethod
     def _select_report_menu(
@@ -1302,42 +1364,11 @@ class WindowsSantriDriver:
         )
         self._set_date_at(relation, self.PURCHASE_START_DATE, start_date)
         self._set_date_at(relation, self.PURCHASE_END_DATE, end_date)
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_STATUS_OPEN,
-            True,
-            "Status Aberto",
-        )
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_STATUS_CANCELED,
-            False,
-            "Status Cancelado",
-        )
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_STATUS_CLOSED,
-            True,
-            "Status Baixado",
-        )
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_TYPE_RESALE,
-            True,
-            "Tipo de compra Revenda",
-        )
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_TYPE_BONUS,
-            False,
-            "Tipo de compra Bonificação",
-        )
-        self._set_checkbox_state(
-            relation,
-            self.PURCHASE_TYPE_CONSUMPTION,
-            False,
-            "Tipo de compra Uso e consumo",
-        )
+        self._apply_purchase_checkbox_filters(relation)
+
+    def _apply_purchase_checkbox_filters(self, relation: HwndWrapper) -> None:
+        for label, checked in self.PURCHASE_CHECKBOX_FILTERS:
+            self._set_checkbox_state(relation, label, checked)
 
     def _select_all_companies(
         self,
@@ -1371,25 +1402,26 @@ class WindowsSantriDriver:
     def _set_checkbox_state(
         self,
         relation: HwndWrapper,
-        target: tuple[int, int],
+        label: str,
         checked: bool,
-        field_name: str,
     ) -> None:
-        checkbox = self._nearest_control(
-            relation,
-            target,
-            {"TCheckBox"},
-            field_name,
-        )
-        try:
-            current = bool(checkbox.get_check_state())
-        except Exception as error:
-            raise SantriAutomationError(
-                f"Não foi possível consultar o campo {field_name}."
-            ) from error
-        if current != checked:
-            checkbox.click_input()
+        checkbox = self._exact_report_control(relation, label)
+        if checkbox.class_name() != "TCheckBox":
+            raise SantriAutomationError(f'"{label}" não é uma caixa de seleção.')
+        self._confirm_checkbox_state(checkbox, checked, label)
+
+    @staticmethod
+    def _confirm_checkbox_state(
+        checkbox: HwndWrapper, checked: bool, label: str
+    ) -> None:
+        expected = int(checked)
+        if checkbox.get_check_state() != expected:
+            # Target the indicator, not the middle of the caption. Dispatch
+            # to the control so overlapping report windows cannot take the click.
+            checkbox.click(coords=(8, checkbox.rectangle().height() // 2))
             time.sleep(0.2)
+        if checkbox.get_check_state() != expected:
+            raise SantriAutomationError(f'O Santri não confirmou o filtro "{label}".')
 
     def _configure_stock_relation(
         self,
@@ -1423,18 +1455,31 @@ class WindowsSantriDriver:
         if not include_asset_consumption:
             self.log("Filtros Ativo imobilizado e Uso e consumo foram ignorados.")
             return
+        self._apply_stock_asset_filters(relation)
+
+    def _apply_stock_asset_filters(self, relation: HwndWrapper) -> None:
         asset = self._nearest_control(
             relation,
             self.STOCK_ASSET_TARGET,
             {"TComboBox", "TXComboBox"},
             "Ativo imobilizado",
+            max_distance=20,
         )
         consumption = self._nearest_control(
             relation,
             self.STOCK_CONSUMPTION_TARGET,
             {"TComboBox", "TXComboBox"},
             "Uso e consumo",
+            max_distance=20,
         )
+        for label, control in (
+            ("Ativo imobilizado", asset),
+            ("Uso e consumo", consumption),
+        ):
+            if {"Sim", "Não", "Não filtrar"} != set(control.item_texts()):
+                raise SantriAutomationError(
+                    f"As opções do campo {label} mudaram no Santri."
+                )
         self._select_combo_text(asset, "Não")
         self._select_combo_text(consumption, "Não")
         for label, control in (
@@ -1540,6 +1585,8 @@ class WindowsSantriDriver:
         target: tuple[int, int],
         classes: set[str],
         field_name: str,
+        *,
+        max_distance: int = 70,
     ) -> HwndWrapper:
         root = relation.rectangle()
         candidates: list[tuple[float, HwndWrapper]] = []
@@ -1555,7 +1602,7 @@ class WindowsSantriDriver:
             raise SantriAutomationError(f"O campo {field_name} não foi encontrado.")
         candidates.sort(key=lambda item: item[0])
         distance, control = candidates[0]
-        if distance > 70**2:
+        if distance > max_distance**2:
             raise SantriAutomationError(
                 f"A posição do campo {field_name} mudou no Santri."
             )
@@ -1577,14 +1624,7 @@ class WindowsSantriDriver:
         relation: HwndWrapper,
         export_key: str,
     ) -> None:
-        relation.click_input(coords=self.FILTERS_OUTER_TAB)
-        time.sleep(0.4)
-        relation.click_input(coords=self.FILTERS_MAIN_TAB)
-        time.sleep(0.4)
-        combo = self._nearest_combo(
-            relation,
-            self.SOB_ENCOMENDA_TARGET,
-        )
+        combo = self._open_product_filters(relation)
 
         if export_key == "sob_encomenda":
             self._select_combo_text(combo, "Sim")
@@ -1598,6 +1638,26 @@ class WindowsSantriDriver:
             return
 
         raise SantriAutomationError(f"Tipo de exportação não suportado: {export_key}")
+
+    def _open_product_filters(self, relation: HwndWrapper) -> HwndWrapper:
+        deadline = time.monotonic() + 15
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            if self._dismiss_spreadsheet_success(relation) or not relation.is_enabled():
+                time.sleep(0.5)
+                continue
+            relation.click_input(coords=self.FILTERS_OUTER_TAB)
+            time.sleep(0.4)
+            relation.click_input(coords=self.FILTERS_MAIN_TAB)
+            time.sleep(0.4)
+            try:
+                return self._nearest_combo(relation, self.SOB_ENCOMENDA_TARGET)
+            except SantriAutomationError as error:
+                last_error = error
+        raise SantriAutomationError(
+            "A aba Filtros da Relação de Produtos não ficou disponível. "
+            "Verifique se há um aviso aberto no Santri."
+        ) from last_error
 
     def _nearest_combo(
         self,
@@ -1690,6 +1750,7 @@ class WindowsSantriDriver:
         *,
         stable_seconds: float,
         responsive_grace_seconds: float,
+        dismiss_save_notice: bool = False,
     ) -> bool:
         started_at = time.monotonic()
         busy_observed = False
@@ -1697,7 +1758,12 @@ class WindowsSantriDriver:
 
         while time.monotonic() < deadline:
             now = time.monotonic()
-            responsive = self._window_accepts_messages(relation.handle)
+            notice_dismissed = (
+                dismiss_save_notice and self._dismiss_spreadsheet_success(relation)
+            )
+            responsive = not notice_dismissed and self._window_accepts_messages(
+                relation.handle
+            )
             if responsive:
                 responsive = (
                     relation.is_enabled()
@@ -1733,6 +1799,7 @@ class WindowsSantriDriver:
             time.monotonic() + 120,
             stable_seconds=2,
             responsive_grace_seconds=4,
+            dismiss_save_notice=True,
         ):
             raise SantriAutomationError(
                 "A planilha foi gerada, mas o Santri não liberou a interface "
@@ -1983,6 +2050,8 @@ class WindowsSantriDriver:
         self,
         relation: HwndWrapper,
         main: HwndWrapper,
+        *,
+        confirm_sales_exit: bool = False,
     ) -> None:
         handle = relation.handle
         close_deadline = time.monotonic() + 60
@@ -1998,10 +2067,24 @@ class WindowsSantriDriver:
             )
 
         relation_spec = Desktop(backend="win32").window(handle=handle)
+        process_id = relation.process_id() if confirm_sales_exit else None
         last_error: Exception | None = None
         for attempt in range(2):
             try:
-                relation.close()
+                existing_questions = (
+                    {window.handle for window in self._sales_exit_questions(process_id)}
+                    if confirm_sales_exit
+                    else set()
+                )
+                if confirm_sales_exit:
+                    # close() waits for the window to disappear, which cannot
+                    # happen until the modal confirmation has been answered.
+                    relation.post_message(win32defines.WM_CLOSE)
+                    self._confirm_sales_exit(
+                        relation_spec, process_id, existing_questions
+                    )
+                else:
+                    relation.close()
                 relation_spec.wait_not("exists visible", timeout=10)
                 last_error = None
                 break
@@ -2034,11 +2117,45 @@ class WindowsSantriDriver:
         self._ensure_main_maximized(main)
         self.log("Tela do relatório fechada; Santri pronto na tela inicial.")
 
+    @staticmethod
+    def _sales_exit_questions(process_id: int) -> list[HwndWrapper]:
+        return [
+            window
+            for window in Desktop(backend="win32").windows(
+                process=process_id, visible_only=True
+            )
+            if window.class_name() == "T_FormQuestionar"
+        ]
+
+    def _confirm_sales_exit(
+        self, relation_spec, process_id: int, existing_questions: set[int]
+    ) -> None:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if not relation_spec.exists(timeout=0.1) or not relation_spec.is_visible():
+                return
+            questions = self._sales_exit_questions(process_id)
+            if len(questions) == 1:
+                window = questions[0]
+                if window.handle not in existing_questions:
+                    message = " ".join(
+                        c.window_text() for c in window.descendants()
+                    ).casefold()
+                    if (
+                        "coluna" in message and "pedir" in message and "sair" in message
+                    ) or (not message.strip() and self._is_sales_warning_shape(window)):
+                        window.set_focus()
+                        keyboard.send_keys("s")
+                        self.log(
+                            "Sugestão de Compra: tecla S enviada para confirmar a saída."
+                        )
+                        return
+            time.sleep(0.2)
+
     def _dismiss_spreadsheet_success(
         self,
         relation: HwndWrapper,
-    ) -> None:
-        time.sleep(1.2)
+    ) -> bool:
         for window in Desktop(backend="win32").windows(
             process=relation.process_id(), visible_only=True
         ):
@@ -2076,7 +2193,8 @@ class WindowsSantriDriver:
                     "O aviso de gravação não fechou após Enter."
                 ) from error
             self.log("Aviso de planilha gerada confirmado com Enter.")
-            return
+            return True
+        return False
 
     def _company(self, company_key: str) -> CompanyDefinition:
         try:
