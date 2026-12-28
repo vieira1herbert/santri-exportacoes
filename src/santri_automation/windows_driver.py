@@ -283,6 +283,9 @@ class WindowsSantriDriver:
         )
         main = self._get_or_open_main(company_key, company)
         relation = self._get_or_open_transfer_relation(main, company_key)
+        # A previous save can leave its confirmation over the reused report.
+        if self._dismiss_spreadsheet_success(relation):
+            self._prepare_relation_window(main, relation)
         self.log("Configurando empresas, período e status de Transferências...")
         self._configure_transferencias(relation, start_date, end_date)
         self.log("Processando Transferências no Santri...")
@@ -2182,17 +2185,39 @@ class WindowsSantriDriver:
                 )
             ):
                 continue
-            window.set_focus()
-            keyboard.send_keys("{ENTER}")
+            # Send Enter to the notice itself, never to the foreground app.
+            # Windows may deny SetForegroundWindow during a long export.
+            notice = Desktop(backend="win32").window(handle=window.handle)
             try:
-                Desktop(backend="win32").window(handle=window.handle).wait_not(
-                    "visible", timeout=8
+                window.post_message(
+                    win32defines.WM_KEYDOWN, win32defines.VK_RETURN, 0x001C0001
                 )
+                window.post_message(
+                    win32defines.WM_KEYUP, win32defines.VK_RETURN, 0xC01C0001
+                )
+            except InvalidWindowHandle:
+                if not notice.exists(timeout=0):
+                    return True
+                raise
+            try:
+                notice.wait_not("visible", timeout=2)
             except PywinautoTimeoutError as error:
-                raise SantriAutomationError(
-                    "O aviso de gravação não fechou após Enter."
-                ) from error
-            self.log("Aviso de planilha gerada confirmado com Enter.")
+                if not native_notice:
+                    raise SantriAutomationError(
+                        "O aviso de gravação não fechou após Enter."
+                    ) from error
+                # The custom-drawn Santri dialog can ignore posted keystrokes.
+                # Its OK button is centered at the bottom of the notice.
+                window.click(
+                    coords=(bounds.width() // 2, round(bounds.height() * 0.88))
+                )
+                try:
+                    notice.wait_not("visible", timeout=6)
+                except PywinautoTimeoutError as close_error:
+                    raise SantriAutomationError(
+                        "O aviso de gravação não fechou após Enter e clique em OK."
+                    ) from close_error
+            self.log("Aviso de planilha salva confirmado.")
             return True
         return False
 

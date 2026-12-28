@@ -1658,6 +1658,48 @@ class CadastroProdutosWorkflowTest(unittest.TestCase):
             events,
         )
 
+    def test_save_notice_does_not_require_foreground_focus(self) -> None:
+        from pywinauto import win32defines
+        from pywinauto.timings import TimeoutError as PywinautoTimeoutError
+
+        driver = WindowsSantriDriver(self.config)
+        for requires_click in (False, True):
+            with self.subTest(requires_click=requires_click):
+                window = Mock(handle=123)
+                window.class_name.return_value = "T_FormInformacoes"
+                window.window_text.return_value = "Aviso"
+                window.descendants.return_value = []
+                window.rectangle.return_value.width.return_value = 580
+                window.rectangle.return_value.height.return_value = 165
+                window.set_focus.side_effect = RuntimeError("SetForegroundWindow")
+                with (
+                    patch("santri_automation.windows_driver.Desktop") as desktop,
+                    patch(
+                        "santri_automation.windows_driver.keyboard.send_keys"
+                    ) as keys,
+                ):
+                    desktop.return_value.windows.return_value = [window]
+                    spec = desktop.return_value.window.return_value
+                    if requires_click:
+                        spec.wait_not.side_effect = [PywinautoTimeoutError(), None]
+                    self.assertTrue(driver._dismiss_spreadsheet_success(Mock()))
+                    self.assertEqual(
+                        spec.wait_not.call_count, 2 if requires_click else 1
+                    )
+                window.set_focus.assert_not_called()
+                keys.assert_not_called()
+                self.assertEqual(
+                    [call.args[:2] for call in window.post_message.call_args_list],
+                    [
+                        (win32defines.WM_KEYDOWN, win32defines.VK_RETURN),
+                        (win32defines.WM_KEYUP, win32defines.VK_RETURN),
+                    ],
+                )
+                if requires_click:
+                    window.click.assert_called_once_with(coords=(290, 145))
+                else:
+                    window.click.assert_not_called()
+
     def test_spreadsheet_finalization_waits_after_success_confirmation(self) -> None:
         driver = WindowsSantriDriver(self.config)
         events = []
